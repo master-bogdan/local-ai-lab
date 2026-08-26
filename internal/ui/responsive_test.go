@@ -91,6 +91,31 @@ func TestModelPickerRejectsUnsupportedModelAndRendersSelection(t *testing.T) {
 	)
 }
 
+func TestModelPickerSeparatesStandardAndUncensoredModels(t *testing.T) {
+	model := newModelPickerModel([]models.Model{
+		{Name: "standard", Alignment: models.Standard, Fit: models.Fast, Compatible: true},
+		{
+			Name: "community:q4_k_m", Alignment: models.Uncensored, Quantization: "Q4_K_M",
+			Publisher: "community-author", ToolSupport: "UNVERIFIED",
+			Artifact: &models.Artifact{License: "Apache-2.0"},
+			Fit:      models.Fast, Compatible: true,
+		},
+	})
+
+	if visible := model.visibleIndexes(); len(visible) != 1 || visible[0] != 0 {
+		t.Fatalf("standard filter indexes = %v", visible)
+	}
+	updated, _ := model.Update(tea.KeyPressMsg(tea.Key{Code: 'a'}))
+	model = updated.(modelPickerModel)
+	if visible := model.visibleIndexes(); len(visible) != 1 || visible[0] != 1 {
+		t.Fatalf("uncensored filter indexes = %v", visible)
+	}
+	assertRenderedViewFits(
+		t, model.View().Content, defaultPromptWidth, defaultPromptHeight,
+		"UNCENSORED", "COMMUNITY", "Q4_K_M", "community-author", "UNVERIFIED", "a", "alignment",
+	)
+}
+
 func TestInstalledDashboardFitsNarrowTerminal(t *testing.T) {
 	options := make([]Option, 10)
 	for i := range options {

@@ -119,3 +119,49 @@ func assertModel(t *testing.T, catalog []models.Model, name string, fit models.F
 	}
 	t.Fatalf("model %s is missing", name)
 }
+
+func TestCatalogKeepsCommunityUncensoredModelsOutOfPresets(t *testing.T) {
+	catalog := models.Recommend(hardware.Report{
+		MemoryBytes: 64 * hardware.GiB,
+		GPU: hardware.GPU{
+			Vendor: hardware.NVIDIA, VRAMBytes: 24 * hardware.GiB, Usable: true,
+		},
+	}, models.Coding)
+
+	wanted := map[string]string{
+		"qwen3.5-9b-abliterated:q4_k_m":           "Q4_K_M",
+		"gpt-oss-20b-uncensored:mxfp4":            "MXFP4",
+		"devstral-small-2-24b-abliterated:q4_k_m": "Q4_K_M",
+		"qwen3.8-27b-heretic:q4_k_m":              "Q4_K_M",
+		"qwen3.8-27b-heretic:q5_k_m":              "Q5_K_M",
+	}
+	for _, model := range catalog {
+		quantization, exists := wanted[model.Name]
+		if !exists {
+			continue
+		}
+		if model.Alignment != models.Uncensored || model.Selected {
+			t.Fatalf("%s alignment/selected = %q/%t", model.Name, model.Alignment, model.Selected)
+		}
+		if model.Quantization != quantization || model.Artifact == nil {
+			t.Fatalf("%s missing quantization or artifact metadata: %#v", model.Name, model)
+		}
+		if model.Artifact.Revision == "" || model.Artifact.SHA256 == "" || model.Artifact.License == "" {
+			t.Fatalf("%s artifact is not pinned: %#v", model.Name, model.Artifact)
+		}
+		delete(wanted, model.Name)
+	}
+	if len(wanted) != 0 {
+		t.Fatalf("uncensored catalog entries are missing: %v", wanted)
+	}
+}
+
+func TestCatalogIncludesCurrentStandardQwen38(t *testing.T) {
+	model, ok := models.Lookup("qwen3.8:27b")
+	if !ok {
+		t.Fatal("qwen3.8:27b is missing")
+	}
+	if model.Alignment != models.Standard || model.Artifact != nil {
+		t.Fatalf("unexpected standard model metadata: %#v", model)
+	}
+}

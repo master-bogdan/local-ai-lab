@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/master-bogdan/local-ai-lab/internal/app"
 	"github.com/master-bogdan/local-ai-lab/internal/hardware"
 	"github.com/master-bogdan/local-ai-lab/internal/models"
 	"github.com/master-bogdan/local-ai-lab/internal/ui"
@@ -371,6 +372,37 @@ func TestReviewKeepsPlanVisibleWhileConfirming(t *testing.T) {
 	for _, wanted := range []string{"Installation plan", "42.0 GiB", "Install", "cancel"} {
 		if !strings.Contains(output.String(), wanted) {
 			t.Fatalf("review is missing %q:\n%s", wanted, output.String())
+		}
+	}
+}
+
+func TestInstallReviewRequiresConsentForUncensoredCommunityModels(t *testing.T) {
+	output := &bytes.Buffer{}
+	terminal := ui.NewTerminal(bytes.NewBufferString("\x1b[C\r"), output)
+	model, ok := models.Lookup("qwen3.8-27b-heretic:q4_k_m")
+	if !ok {
+		t.Fatal("community model is missing")
+	}
+	model.Fit = models.Fast
+	model.Context = 32768
+
+	confirmed, err := terminal.ConfirmInstall(app.InstallPreview{
+		DataDir:  "/home/alice/.local/share/local-ai-lab",
+		Hardware: hardware.Report{OS: hardware.Linux, GPU: hardware.GPU{Name: "RTX 4090"}},
+		Models:   []models.Model{model}, RequiredBytes: 48 * hardware.GiB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !confirmed {
+		t.Fatal("review did not confirm selected action")
+	}
+	for _, wanted := range []string{
+		"COMMUNITY UNCENSORED MODELS", "no runtime moderation", "Tool calling unverified",
+		"SHA-256 checked", "GGUF cached offline",
+	} {
+		if !strings.Contains(output.String(), wanted) {
+			t.Fatalf("install review is missing %q:\n%s", wanted, output.String())
 		}
 	}
 }

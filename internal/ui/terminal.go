@@ -214,12 +214,26 @@ func (t *Terminal) ConfirmInstall(preview app.InstallPreview) (bool, error) {
 	fmt.Fprintf(&body, "Workload  %s\n", preview.Workload)
 	fmt.Fprintf(&body, "Context   %s shared runtime default\n", formatContext(preview.ContextLength))
 	fmt.Fprintf(&body, "Data      %s\n", preview.DataDir)
-	fmt.Fprintf(&body, "Download  %s including safety margin\n\n", formatBytes(preview.RequiredBytes))
-	body.WriteString("MODELS\n")
+	fmt.Fprintf(&body, "Download  %s including safety margin\n", formatBytes(preview.RequiredBytes))
+	if hasUncensoredModel(preview.Models) {
+		body.WriteString("\nCOMMUNITY UNCENSORED MODELS\n")
+		body.WriteString("  Third-party abliterated weights with no runtime moderation.\n")
+		body.WriteString("  Tool calling unverified; SHA-256 checked; GGUF cached offline.\n")
+	}
+	body.WriteString("\nMODELS\n")
 	for _, model := range preview.Models {
-		fmt.Fprintf(&body, "  %-28s %s · %s context\n", model.Name, model.Fit, formatContext(model.Context))
+		fmt.Fprintf(&body, "  %-42s %s · %s context\n", model.Name, model.Fit, formatContext(model.Context))
 	}
 	return t.Review("Installation plan", "Review all downloads and storage before continuing", body.String(), "Install", false)
+}
+
+func hasUncensoredModel(selected []models.Model) bool {
+	for _, model := range selected {
+		if model.Alignment == models.Uncensored {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *Terminal) ChooseWorkload(_ context.Context, defaultWorkload labruntime.Workload) (labruntime.Workload, error) {

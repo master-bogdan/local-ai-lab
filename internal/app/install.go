@@ -246,6 +246,9 @@ func buildInstallPreview(dataDir string, report hardware.Report, assessment hard
 	required := uint64(12 * hardware.GiB)
 	for index, model := range selected {
 		required += model.SizeBytes
+		if model.Artifact != nil {
+			required += model.SizeBytes
+		}
 		if model.Kind != models.Embedding {
 			selected[index].Context = contextLength
 		}

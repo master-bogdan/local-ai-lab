@@ -15,6 +15,7 @@ import (
 )
 
 type modelFilter int
+type alignmentFilter int
 
 const (
 	allModels modelFilter = iota
@@ -26,11 +27,20 @@ const (
 
 var modelFilterLabels = [...]string{"ALL", "CODING", "REASONING", "VISION", "RETRIEVAL"}
 
+const (
+	standardAlignment alignmentFilter = iota
+	uncensoredAlignment
+	allAlignments
+)
+
+var alignmentFilterLabels = [...]string{"STANDARD", "UNCENSORED", "ALL"}
+
 type modelPickerModel struct {
 	models      []models.Model
 	selected    map[int]bool
 	cursor      int
 	filter      modelFilter
+	alignment   alignmentFilter
 	width       int
 	height      int
 	isDark      bool
@@ -47,6 +57,10 @@ func newModelPickerModel(catalog []models.Model) modelPickerModel {
 	cursor := 0
 	foundSelected := false
 	for index, model := range catalog {
+		if model.Alignment == "" {
+			catalog[index].Alignment = models.Standard
+			model.Alignment = models.Standard
+		}
 		compatible := model.Compatible || model.Fit != models.Unsupported
 		catalog[index].Compatible = compatible
 		selected[index] = model.Selected && compatible
@@ -102,6 +116,9 @@ func (m modelPickerModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.ensureVisibleCursor()
 		case "shift+tab":
 			m.filter = (m.filter + modelFilter(len(modelFilterLabels)) - 1) % modelFilter(len(modelFilterLabels))
+			m.ensureVisibleCursor()
+		case "a":
+			m.alignment = (m.alignment + 1) % alignmentFilter(len(alignmentFilterLabels))
 			m.ensureVisibleCursor()
 		case "space", "x":
 			if m.models[m.cursor].Compatible {
@@ -160,6 +177,17 @@ func (m *modelPickerModel) ensureVisibleCursor() {
 func (m modelPickerModel) visibleIndexes() []int {
 	visible := make([]int, 0, len(m.models))
 	for index, model := range m.models {
+		switch m.alignment {
+		case standardAlignment:
+			if model.Alignment == models.Uncensored {
+				continue
+			}
+		case uncensoredAlignment:
+			if model.Alignment != models.Uncensored {
+				continue
+			}
+		case allAlignments:
+		}
 		switch m.filter {
 		case codingModels:
 			if model.Kind != models.CodingModel {
@@ -197,11 +225,11 @@ func (m modelPickerModel) View() tea.View {
 		m.renderPicker(colors, width),
 		"",
 	}
-	help := renderHelp(colors, "↑/↓", "navigate", "space", "toggle", "tab", "filter", "enter", "continue", "esc", "back")
-	if width < 70 {
-		help = renderHelp(colors, "↑/↓", "move", "space", "toggle", "tab", "filter", "enter", "done", "esc", "back")
-		help = lipgloss.NewStyle().Width(width).Render(help)
+	help := renderHelp(colors, "↑/↓", "navigate", "space", "toggle", "tab", "filter", "a", "alignment", "enter", "continue", "esc", "back")
+	if width < 100 {
+		help = renderHelp(colors, "↑/↓", "move", "space", "toggle", "tab", "filter", "a", "alignment", "enter", "done", "esc", "back")
 	}
+	help = lipgloss.NewStyle().Width(width).Render(help)
 	sections = append(sections, help)
 	content := lipgloss.JoinVertical(lipgloss.Left, sections...)
 	view := tea.NewView(lipgloss.NewStyle().Padding(1, 2).Render(content))
@@ -239,15 +267,28 @@ func (m modelPickerModel) renderFilters(colors theme, width int) string {
 		}
 		labels[index] = style.Render(label)
 	}
-	return lipgloss.JoinHorizontal(lipgloss.Left, labels...)
+	alignments := make([]string, len(alignmentFilterLabels))
+	for index, label := range alignmentFilterLabels {
+		style := lipgloss.NewStyle().Foreground(colors.muted).Padding(0, 1)
+		if alignmentFilter(index) == m.alignment {
+			style = style.Bold(true).Foreground(colors.text).Background(colors.accentSoft)
+		}
+		alignments[index] = style.Render(label)
+	}
+	categories := lipgloss.JoinHorizontal(lipgloss.Left, labels...)
+	alignment := lipgloss.JoinHorizontal(lipgloss.Left, alignments...)
+	if lipgloss.Width(categories)+2+lipgloss.Width(alignment) <= width {
+		return lipgloss.JoinHorizontal(lipgloss.Left, categories, "  ", alignment)
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, categories, alignment)
 }
 
 func (m modelPickerModel) renderPicker(colors theme, width int) string {
-	if width < 72 {
+	if width < 72 || len(m.visibleIndexes()) == 0 {
 		return m.renderList(colors, width)
 	}
 	gap := 2
-	listWidth := width * 55 / 100
+	listWidth := min(width*44/100, 64)
 	detailWidth := width - listWidth - gap
 	return lipgloss.JoinHorizontal(
 		lipgloss.Top,
@@ -314,19 +355,36 @@ func (m modelPickerModel) renderDetail(colors theme, width int) string {
 	if model.Context > 0 {
 		context = formatContext(model.Context) + " context"
 	}
-	body := lipgloss.JoinVertical(
-		lipgloss.Left,
+	alignment := string(model.Alignment)
+	if model.Alignment == models.Uncensored {
+		alignment += " · COMMUNITY"
+	}
+	details := []string{
 		lipgloss.NewStyle().Bold(true).Foreground(colors.text).Render(model.Name),
 		lipgloss.NewStyle().Foreground(colors.muted).Render(ansi.Wordwrap(model.Purpose, width-3, "")),
 		"",
+		detailLine(colors, "ALIGNMENT", alignment),
 		detailLine(colors, "FIT", string(model.Fit)),
 		detailLine(colors, "DOWNLOAD", formatBytes(model.SizeBytes)),
 		detailLine(colors, "RUNTIME", context),
 		detailLine(colors, "NATIVE", formatContext(model.NativeContext)),
+	}
+	if model.Alignment == models.Uncensored {
+		license := "unknown"
+		if model.Artifact != nil {
+			license = model.Artifact.License
+		}
+		details = append(details,
+			detailLine(colors, "SOURCE", model.Publisher+" · "+license),
+			detailLine(colors, "MODEL", model.Quantization+" · tools "+model.ToolSupport),
+		)
+	}
+	details = append(details,
 		"",
 		lipgloss.NewStyle().Bold(true).Foreground(colors.muted).Render("WHY THIS FITS"),
 		lipgloss.NewStyle().Foreground(colors.text).Render(ansi.Wordwrap(model.Reason, width-3, "")),
 	)
+	body := lipgloss.JoinVertical(lipgloss.Left, details...)
 	return lipgloss.NewStyle().
 		Border(lipgloss.NormalBorder(), true, false, false, true).
 		BorderForeground(colors.border).

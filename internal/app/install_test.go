@@ -411,6 +411,35 @@ func TestInstallerUsesContextThatFitsEverySelectedChatModel(t *testing.T) {
 	}
 }
 
+func TestInstallerAccountsForVerifiedCommunityImportCache(t *testing.T) {
+	prompt := &installPrompt{
+		dataDir: safeDataDir(t), workload: models.Custom,
+		models: []string{"qwen3.8-27b-heretic:q4_k_m"},
+	}
+	installer := app.NewInstaller(
+		config.NewStore(t.TempDir()),
+		hardwareDetector{report: hardware.Report{
+			OS: hardware.Linux, MemoryBytes: 64 * hardware.GiB, DiskBytes: 200 * hardware.GiB,
+			GPU: hardware.GPU{Vendor: hardware.NVIDIA, Runtime: hardware.CUDA, VRAMBytes: 24 * hardware.GiB, Usable: true},
+		}},
+		prompt,
+		&recordingExecutor{},
+	)
+
+	if err := installer.Run(context.Background(), app.InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	model, ok := models.Lookup("qwen3.8-27b-heretic:q4_k_m")
+	if !ok {
+		t.Fatal("community model is missing")
+	}
+	base := 12*hardware.GiB + 2*model.SizeBytes
+	want := base + base/5
+	if prompt.preview.RequiredBytes != want {
+		t.Fatalf("required bytes = %d, want %d", prompt.preview.RequiredBytes, want)
+	}
+}
+
 func safeDataDir(t *testing.T) string {
 	t.Helper()
 	homeDir := t.TempDir()

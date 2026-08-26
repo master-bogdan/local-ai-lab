@@ -28,6 +28,34 @@ func TestInstallPlanDownloadsModelsAndLeavesServicesStopped(t *testing.T) {
 	}
 }
 
+func TestCommunityModelUsesPinnedVerifiedArtifact(t *testing.T) {
+	installation := config.Installation{
+		DataDir: "/tmp/local-ai-lab", Platform: "linux",
+		Models: []string{"qwen3.8-27b-heretic:q4_k_m"},
+	}
+
+	plan := labruntime.InstallPlan(installation)
+	var found *labruntime.Step
+	for index := range plan.Steps {
+		if plan.Steps[index].Model == "qwen3.8-27b-heretic:q4_k_m" {
+			found = &plan.Steps[index]
+			break
+		}
+	}
+	if found == nil || found.Artifact == nil {
+		t.Fatalf("community model has no verified artifact step: %#v", plan.Steps)
+	}
+	if found.Artifact.SHA256 != "6c6789d3eac010a66dd14fc2e77b83b344d82d541937777cff4ea7b8e91d0a95" {
+		t.Fatalf("unexpected artifact: %#v", found.Artifact)
+	}
+	if !strings.Contains(found.Artifact.URL, "/resolve/20b94f0613b632b4848bbe3b1e05d9ee0c2b1608/RVN-Q4_K_M.gguf") {
+		t.Fatalf("artifact URL is not revision-pinned: %s", found.Artifact.URL)
+	}
+	if found.Artifact.Path != "models/ollama/imports/qwen3.8-27b-heretic-q4-k-m/RVN-Q4_K_M.gguf" {
+		t.Fatalf("unsafe or unstable artifact path: %s", found.Artifact.Path)
+	}
+}
+
 func TestPlanExportsConfiguredContextAndEmbeddingModel(t *testing.T) {
 	installation := config.Installation{
 		DataDir:        "/tmp/local-ai-lab",

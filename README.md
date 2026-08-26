@@ -90,7 +90,9 @@ Services can remain running after the TUI exits. Exit flow asks whether to keep 
 | ComfyUI | separate image-generation flow |
 | Prometheus, Grafana, cAdvisor | predefined metrics, alerts, and dashboard |
 
-Model picker labels each model `FAST`, `TIGHT`, `HYBRID`, or `UNSUPPORTED`, explains why, and sizes context for available memory. Presets remain small; custom setup exposes the full curated catalog. A preserved reinstall receipt can restore model and service choices after a full uninstall, but never stores secrets, prompts, search history, logs, or indexed workspace paths.
+Model picker labels each model `FAST`, `TIGHT`, `HYBRID`, or `UNSUPPORTED`, explains why, and sizes context for available memory. Standard models are shown first. A separate uncensored catalog contains a small set of community abliterated models; these are never selected by a preset, have unverified tool calling, and require explicit install confirmation. Their exact Hugging Face revisions and SHA-256 checksums are pinned.
+
+A preserved reinstall receipt can restore model and service choices after a full uninstall, but never stores secrets, prompts, search history, logs, or indexed workspace paths.
 
 ## Local Data
 

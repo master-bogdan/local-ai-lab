@@ -92,10 +92,10 @@ func setDefaultModels(document map[string]any, modelNames []string, profile stri
 		return
 	}
 	small := preferred(chatModels, []string{"qwen3.5:4b", "qwen3.5:9b"})
-	primaryOrder := []string{"gpt-oss:120b", "gpt-oss:20b", "qwen3.6:35b", "qwen3.6:27b", "qwen3.5:9b"}
+	primaryOrder := []string{"gpt-oss:120b", "gpt-oss:20b", "qwen3.6:35b", "qwen3.8:27b", "qwen3.5:9b"}
 	switch profile {
 	case "coding":
-		primaryOrder = []string{"qwen3-coder-next", "devstral-small-2:24b", "qwen3.6:35b", "qwen3.6:27b", "qwen3.5:9b"}
+		primaryOrder = []string{"qwen3-coder-next", "devstral-small-2:24b", "qwen3.6:35b", "qwen3.8:27b", "qwen3.5:9b"}
 	case "vision":
 		primaryOrder = []string{"gemma3:12b", "qwen3.5:9b"}
 	}

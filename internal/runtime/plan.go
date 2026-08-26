@@ -7,10 +7,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/master-bogdan/local-ai-lab/internal/config"
+	"github.com/master-bogdan/local-ai-lab/internal/download"
+	"github.com/master-bogdan/local-ai-lab/internal/fileutil"
+	"github.com/master-bogdan/local-ai-lab/internal/models"
 )
 
 type StepKind string
@@ -24,11 +28,14 @@ const (
 )
 
 type Step struct {
-	Kind    StepKind
-	Command string
-	Args    []string
-	Model   string
-	URL     string
+	Kind     StepKind
+	Command  string
+	Args     []string
+	Model    string
+	URL      string
+	Root     string
+	Platform string
+	Artifact *models.Artifact
 }
 
 type Plan struct {
@@ -65,7 +72,7 @@ func InstallPlan(installation config.Installation) Plan {
 		steps = append(steps, Step{Kind: StartOllama, Command: "docker", Args: []string{"compose", "up", "-d", "--wait", "ollama"}})
 	}
 	for _, model := range installation.Models {
-		steps = append(steps, modelPullStep(installation.Platform, model))
+		steps = append(steps, modelPullStep(installation, model))
 	}
 	if installation.Platform == "darwin" {
 		steps = append(steps, Step{Kind: StopAll, Command: "osascript", Args: []string{"-e", `quit app "Ollama"`}})
@@ -224,7 +231,7 @@ func ModelListPlan(installation config.Installation) Plan {
 
 func ModelPullPlan(installation config.Installation, model string) Plan {
 	return Plan{
-		Steps:        []Step{modelPullStep(installation.Platform, model)},
+		Steps:        []Step{modelPullStep(installation, model)},
 		LoopbackOnly: true, Environment: composeEnvironment(installation),
 	}
 }
@@ -332,6 +339,12 @@ func (e CommandExecutor) Execute(ctx context.Context, plan Plan) error {
 			}
 			continue
 		}
+		if step.Artifact != nil {
+			if err := e.installArtifactModel(ctx, plan, step); err != nil {
+				return err
+			}
+			continue
+		}
 		command := exec.CommandContext(ctx, step.Command, step.Args...)
 		command.Dir = e.Dir
 		command.Env = append(os.Environ(), plan.Environment...)
@@ -342,6 +355,64 @@ func (e CommandExecutor) Execute(ctx context.Context, plan Plan) error {
 		}
 	}
 	return nil
+}
+
+func (e CommandExecutor) installArtifactModel(ctx context.Context, plan Plan, step Step) error {
+	artifact := step.Artifact
+	asset := download.Asset{
+		Name: artifact.Filename, URL: artifact.URL, Path: artifact.Path,
+		SHA256: artifact.SHA256, SizeBytes: artifact.SizeBytes,
+	}
+	lastPercent := -1
+	progress := func(name string, downloaded, total uint64) {
+		if e.Stdout == nil || total == 0 {
+			return
+		}
+		percent := int(downloaded * 100 / total)
+		if percent == lastPercent {
+			return
+		}
+		lastPercent = percent
+		fmt.Fprintf(e.Stdout, "\rDownloading %s %3d%%", name, percent)
+	}
+	if err := download.New(&http.Client{}).Install(ctx, []download.Asset{asset}, step.Root, progress); err != nil {
+		return fmt.Errorf("prepare %s: %w", step.Model, err)
+	}
+	if e.Stdout != nil && lastPercent >= 0 {
+		fmt.Fprintln(e.Stdout)
+	}
+	command, args, modelfile, err := artifactImportCommand(step)
+	if err != nil {
+		return err
+	}
+	if err := fileutil.WriteAtomic(modelfile, []byte("FROM ./"+artifact.Filename+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write %s Modelfile: %w", step.Model, err)
+	}
+	process := exec.CommandContext(ctx, command, args...)
+	process.Dir = e.Dir
+	process.Env = append(os.Environ(), plan.Environment...)
+	process.Stdout = e.Stdout
+	process.Stderr = e.Stderr
+	if err := process.Run(); err != nil {
+		return fmt.Errorf("import %s: %w", step.Model, err)
+	}
+	return nil
+}
+
+func artifactImportCommand(step Step) (string, []string, string, error) {
+	hostArtifact := filepath.Join(step.Root, filepath.FromSlash(step.Artifact.Path))
+	modelfile := filepath.Join(filepath.Dir(hostArtifact), "Modelfile")
+	if step.Platform == "darwin" {
+		return "ollama", []string{"create", step.Model, "-f", modelfile}, modelfile, nil
+	}
+	ollamaRoot := filepath.Join(step.Root, "models", "ollama")
+	relative, err := filepath.Rel(ollamaRoot, modelfile)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", nil, "", fmt.Errorf("model artifact is outside Ollama data root")
+	}
+	containerPath := "/root/.ollama/" + filepath.ToSlash(relative)
+	args := []string{"compose", "exec", "-T", "ollama", "ollama", "create", step.Model, "-f", containerPath}
+	return "docker", args, modelfile, nil
 }
 
 func waitHTTP(ctx context.Context, url string, timeout time.Duration) error {
@@ -368,8 +439,14 @@ func waitHTTP(ctx context.Context, url string, timeout time.Duration) error {
 	return fmt.Errorf("%s did not become ready within %s", url, timeout)
 }
 
-func modelPullStep(platform, model string) Step {
-	if platform == "darwin" {
+func modelPullStep(installation config.Installation, model string) Step {
+	if catalogModel, ok := models.Lookup(model); ok && catalogModel.Artifact != nil {
+		return Step{
+			Kind: PullModel, Model: model, Root: installation.DataDir,
+			Platform: installation.Platform, Artifact: catalogModel.Artifact,
+		}
+	}
+	if installation.Platform == "darwin" {
 		return Step{Kind: PullModel, Command: "ollama", Args: []string{"pull", model}, Model: model}
 	}
 	return Step{
