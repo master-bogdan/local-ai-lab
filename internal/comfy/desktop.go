@@ -6,14 +6,14 @@ import (
 	"path/filepath"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/master-bogdan/local-ai-lab/internal/fileutil"
 )
 
 func ConfigureDesktop(homeDir, modelRoot string, now time.Time) (string, error) {
 	path := filepath.Join(homeDir, "Library", "Application Support", "ComfyUI", "extra_models_config.yaml")
-	document := make(map[string]any)
+	var document map[string]any
 	existing, err := os.ReadFile(path)
 	if err == nil && len(existing) > 0 {
 		if err := yaml.Unmarshal(existing, &document); err != nil {
@@ -21,6 +21,9 @@ func ConfigureDesktop(homeDir, modelRoot string, now time.Time) (string, error) 
 		}
 	} else if err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf("read ComfyUI model config: %w", err)
+	}
+	if document == nil {
+		document = make(map[string]any)
 	}
 	document["local_ai_lab"] = map[string]any{
 		"base_path": modelRoot, "is_default": true,

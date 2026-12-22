@@ -109,3 +109,42 @@ func TestMergeUsesWorkloadPrimaryAndConfiguredContext(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeChoosesAvailableCurrentModelsAndHonorsLegacyInstalls(t *testing.T) {
+	for _, tc := range []struct {
+		profile   string
+		installed []string
+		want      string
+	}{
+		{"coding", []string{"qwen3.5:9b", "devstral-small-2:24b", "qwen4:35b-a3b"}, "qwen4:35b-a3b"},
+		{"general", []string{"qwen3.6:35b", "qwen4:35b-a3b"}, "qwen4:35b-a3b"},
+		{"vision", []string{"qwen3.5:9b", "gemma3:12b", "gemma4:12b"}, "gemma4:12b"},
+		{"vision", []string{"qwen3.5:9b", "gemma4:e2b"}, "gemma4:e2b"},
+		{"vision", []string{"qwen3.5:9b", "gemma3:12b"}, "gemma3:12b"},
+	} {
+		t.Run(tc.profile+"/"+tc.want, func(t *testing.T) {
+			installed := append([]string{"qwen3-embedding:8b"}, tc.installed...)
+			data, err := opencode.Merge(nil, "/bin/local-ai-lab", config.Installation{
+				Models: installed, ModelProfile: tc.profile,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Model    string
+				Provider struct {
+					Ollama struct{ Models map[string]json.RawMessage }
+				}
+			}
+			if err := json.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if doc.Model != "ollama/"+tc.want || doc.Provider.Ollama.Models[tc.want] == nil {
+				t.Fatalf("default = %q, want configured ollama/%s", doc.Model, tc.want)
+			}
+			if _, ok := doc.Provider.Ollama.Models["qwen3-embedding:8b"]; ok {
+				t.Fatal("embedding model exposed as a chat model")
+			}
+		})
+	}
+}

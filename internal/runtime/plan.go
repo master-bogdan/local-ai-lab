@@ -43,6 +43,7 @@ type Plan struct {
 	LoopbackOnly bool
 	Workload     Workload
 	Environment  []string
+	QdrantDir    string
 	finalRunning bool
 }
 
@@ -107,10 +108,14 @@ func StartPlan(installation config.Installation, workload Workload) Plan {
 	if installation.Platform == "darwin" && (workload == Images || workload == Both) {
 		steps = append(steps, Step{Command: "open", Args: []string{"-a", comfyDesktopApp}})
 	}
-	return Plan{
+	plan := Plan{
 		Steps: steps, LoopbackOnly: true, Workload: workload,
 		Environment: composeEnvironment(installation), finalRunning: true,
 	}
+	if installation.Services.Knowledge {
+		plan.requireQdrant(installation.DataDir)
+	}
+	return plan
 }
 
 func selectedServices(installation config.Installation, workload Workload) []string {
@@ -217,9 +222,11 @@ func KnowledgeStartPlan(installation config.Installation) Plan {
 			{Command: "docker", Args: []string{"compose", "up", "-d", "--wait", "qdrant"}},
 		}
 	}
-	return Plan{
+	plan := Plan{
 		Steps: steps, LoopbackOnly: true, Environment: composeEnvironment(installation), finalRunning: true,
 	}
+	plan.requireQdrant(installation.DataDir)
+	return plan
 }
 
 func ModelListPlan(installation config.Installation) Plan {
@@ -317,6 +324,8 @@ func composeEnvironment(installation config.Installation) []string {
 	}
 	return []string{
 		"LOCAL_AI_DATA_DIR=" + installation.DataDir,
+		fmt.Sprintf("LOCAL_AI_UID=%d", os.Getuid()),
+		fmt.Sprintf("LOCAL_AI_GID=%d", os.Getgid()),
 		"COMPOSE_FILE=" + strings.Join(files, string(os.PathListSeparator)),
 		"SEARXNG_SECRET=" + installation.Secrets.SearXNG,
 		"GRAFANA_PASSWORD=" + installation.Secrets.Grafana,
@@ -326,12 +335,18 @@ func composeEnvironment(installation config.Installation) []string {
 }
 
 type CommandExecutor struct {
-	Dir    string
-	Stdout io.Writer
-	Stderr io.Writer
+	Dir                string
+	Stdout             io.Writer
+	Stderr             io.Writer
+	AllowQdrantUpgrade bool
 }
 
 func (e CommandExecutor) Execute(ctx context.Context, plan Plan) error {
+	if plan.QdrantDir != "" {
+		if err := e.prepareQdrant(ctx, plan); err != nil {
+			return err
+		}
+	}
 	for _, step := range plan.Steps {
 		if step.Kind == WaitHTTP {
 			if err := waitHTTP(ctx, step.URL, 90*time.Second); err != nil {
@@ -345,14 +360,21 @@ func (e CommandExecutor) Execute(ctx context.Context, plan Plan) error {
 			}
 			continue
 		}
-		command := exec.CommandContext(ctx, step.Command, step.Args...)
-		command.Dir = e.Dir
-		command.Env = append(os.Environ(), plan.Environment...)
-		command.Stdout = e.Stdout
-		command.Stderr = e.Stderr
-		if err := command.Run(); err != nil {
-			return fmt.Errorf("run %s %s: %w", step.Command, strings.Join(step.Args, " "), err)
+		if err := e.run(ctx, plan, step.Command, step.Args...); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func (e CommandExecutor) run(ctx context.Context, plan Plan, name string, args ...string) error {
+	command := exec.CommandContext(ctx, name, args...)
+	command.Dir = e.Dir
+	command.Env = append(os.Environ(), plan.Environment...)
+	command.Stdout = e.Stdout
+	command.Stderr = e.Stderr
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("run %s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return nil
 }
@@ -426,7 +448,7 @@ func waitHTTP(ctx context.Context, url string, timeout time.Duration) error {
 		response, err := client.Do(request)
 		if err == nil {
 			response.Body.Close()
-			if response.StatusCode < http.StatusInternalServerError {
+			if response.StatusCode == http.StatusOK {
 				return nil
 			}
 		}

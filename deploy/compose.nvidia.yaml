@@ -1,6 +1,6 @@
 services:
   ollama:
-    image: ollama/ollama:0.32.5@sha256:4dea9fb511947e24a84237bb636b0203abcb2ff0d3fbc7b4ff865deb91362131
+    image: ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
     restart: "no"
     environment:
       OLLAMA_HOST: 0.0.0.0:11434
@@ -10,7 +10,7 @@ services:
     ports:
       - "127.0.0.1:11434:11434"
     volumes:
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/ollama:/root/.ollama
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/ollama:/root/.ollama:Z
     gpus: all
     healthcheck:
       test: ["CMD", "ollama", "list"]
@@ -20,7 +20,7 @@ services:
       start_period: 10s
 
   comfyui:
-    image: local-ai-lab/comfyui-cuda:0.29.0
+    image: local-ai-lab/comfyui-cuda:0.49.0
     build:
       context: ./comfy
       dockerfile: Dockerfile.cuda
@@ -28,7 +28,7 @@ services:
     ports:
       - "127.0.0.1:8188:8188"
     volumes:
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/comfyui:/workspace/ComfyUI/models
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/comfyui/output:/workspace/ComfyUI/output
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/comfyui/input:/workspace/ComfyUI/input
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/comfyui:/workspace/ComfyUI/models:Z
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/comfyui/output:/workspace/ComfyUI/output:Z
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/comfyui/input:/workspace/ComfyUI/input:Z
     gpus: all

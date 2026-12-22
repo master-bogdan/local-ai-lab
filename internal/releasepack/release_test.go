@@ -5,7 +5,9 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/master-bogdan/local-ai-lab/internal/distribution"
 	"github.com/master-bogdan/local-ai-lab/internal/releasepack"
 )
 
@@ -83,12 +86,25 @@ func TestBuildProducesInstallableReleaseAssets(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("release assets = %#v, want %#v", got, want)
 	}
-	info, err := os.Stat(filepath.Join(outputDir, "local-ai-lab-installer_linux_amd64"))
-	if err != nil {
-		t.Fatal(err)
+	var checksums strings.Builder
+	for _, name := range want {
+		if name == "checksums.txt" {
+			continue
+		}
+		path := filepath.Join(outputDir, name)
+		fmt.Fprintf(&checksums, "%x  %s\n", fileHash(t, path), name)
+		if strings.HasPrefix(name, "local-ai-lab-installer_") {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0o755 {
+				t.Errorf("installer %s mode = %o, want 755", name, info.Mode().Perm())
+			}
+		}
 	}
-	if info.Mode().Perm() != 0o755 {
-		t.Fatalf("installer mode = %o, want 755", info.Mode().Perm())
+	if got := readFile(t, filepath.Join(outputDir, "checksums.txt")); got != checksums.String() {
+		t.Fatalf("checksums do not match release files:\n%s\nwant:\n%s", got, checksums.String())
 	}
 	installerPath := filepath.Join(
 		outputDir,
@@ -98,21 +114,70 @@ func TestBuildProducesInstallableReleaseAssets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run native installer: %v\n%s", err, version)
 	}
-	if strings.TrimSpace(string(version)) != "v0.1.0" {
-		t.Fatalf("installer version = %q, want v0.1.0", version)
+	if strings.TrimSpace(string(version)) != options.Version {
+		t.Fatalf("installer version = %q, want %s", version, options.Version)
 	}
-	if lines := strings.Count(readFile(t, filepath.Join(outputDir, "checksums.txt")), "\n"); lines != 6 {
-		t.Fatalf("checksum lines = %d, want 6", lines)
+	verifyNativeBundle(t, options)
+}
+
+func verifyNativeBundle(t *testing.T, options releasepack.Options) {
+	t.Helper()
+	release, err := distribution.GitHubRelease(options.Version, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the installer's normal checksum and extraction path offline.
+	release.Archive.URL = "file:///" + release.Archive.Name
+	release.Checksums.URL = "file:///" + release.Checksums.Name
+	client := &http.Client{Transport: http.NewFileTransportFS(os.DirFS(options.OutputDir))}
+	bundle, err := distribution.FetchBundle(t.Context(), client, release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bundle.Remove()
+	manifest, err := distribution.InspectBundle(bundle.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Version != options.Version || manifest.Commit != options.Commit ||
+		manifest.OS != runtime.GOOS || manifest.Arch != runtime.GOARCH {
+		t.Fatalf("wrong release manifest: %+v", manifest)
+	}
+	err = filepath.WalkDir(filepath.Join(options.ProjectDir, "deploy"), func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(options.ProjectDir, path)
+		if err != nil {
+			return err
+		}
+		if fileHash(t, filepath.Join(bundle.Root, rel)) != fileHash(t, path) {
+			t.Errorf("release changed deployment asset %s", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOCAL_AI_LAB_APP_ROOT", "")
+	output, err := exec.Command(filepath.Join(bundle.Root, distribution.CommandName), "--help").CombinedOutput()
+	if err != nil || !strings.Contains(string(output), options.Version+" ("+options.Commit+")") {
+		t.Fatalf("run packaged application: %v\n%s", err, output)
 	}
 }
 
 func fileHash(t *testing.T, path string) [sha256.Size]byte {
 	t.Helper()
-	payload, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sha256.Sum256(payload)
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		t.Fatal(err)
+	}
+	return [sha256.Size]byte(hash.Sum(nil))
 }
 
 func archiveNames(t *testing.T, path string) []string {

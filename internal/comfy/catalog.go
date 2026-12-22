@@ -22,10 +22,10 @@ var sd15 = Pack{
 	License: "CreativeML Open RAIL-M",
 	Assets: []Asset{{
 		Name:      "v1-5-pruned-emaonly-fp16.safetensors",
-		URL:       "https://huggingface.co/Comfy-Org/stable-diffusion-v1-5-archive/resolve/main/v1-5-pruned-emaonly-fp16.safetensors",
+		URL:       "https://huggingface.co/Comfy-Org/stable-diffusion-v1-5-archive/resolve/9cfd069101959ca3828bf9c04a4419870832b74f/v1-5-pruned-emaonly-fp16.safetensors",
 		Path:      "checkpoints/v1-5-pruned-emaonly-fp16.safetensors",
 		SHA256:    "e9476a13728cd75d8279f6ec8bad753a66a1957ca375a1464dc63b37db6e3916",
-		SizeBytes: 2130 * 1000 * 1000,
+		SizeBytes: 2_132_696_762,
 	}},
 }
 
@@ -35,24 +35,24 @@ var flux2Klein = Pack{
 	Assets: []Asset{
 		{
 			Name:      "flux-2-klein-4b-fp8.safetensors",
-			URL:       "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/main/flux-2-klein-4b-fp8.safetensors",
+			URL:       "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/5b4408e59397a4a37ccb46afe426d8ed86379441/flux-2-klein-4b-fp8.safetensors",
 			Path:      "diffusion_models/flux-2-klein-4b-fp8.safetensors",
 			SHA256:    "97ed34fe0567e436200f2faee3939b88f2b5d99f8af2a4dc16532c4245c0ccb6",
-			SizeBytes: 4070624520,
+			SizeBytes: 4_070_624_520,
 		},
 		{
 			Name:      "qwen_3_4b.safetensors",
-			URL:       "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors",
+			URL:       "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/text_encoders/qwen_3_4b.safetensors",
 			Path:      "text_encoders/qwen_3_4b.safetensors",
 			SHA256:    "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a",
-			SizeBytes: 8040 * 1000 * 1000,
+			SizeBytes: 8_044_982_048,
 		},
 		{
 			Name:      "flux2-vae.safetensors",
-			URL:       "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b/resolve/main/split_files/vae/flux2-vae.safetensors",
+			URL:       "https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/vae/flux2-vae.safetensors",
 			Path:      "vae/flux2-vae.safetensors",
 			SHA256:    "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
-			SizeBytes: 336 * 1000 * 1000,
+			SizeBytes: 336_211_292,
 		},
 	},
 }

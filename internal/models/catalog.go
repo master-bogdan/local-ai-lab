@@ -71,60 +71,81 @@ type Model struct {
 	Warning       string
 }
 
+// Standard sizes include the model and all companion layers in the Ollama GGUF manifest.
 var catalog = []Model{
 	{
 		Name: "qwen3.5:4b", Purpose: "lightweight coding and tool calls", Kind: CodingModel,
-		SizeBytes: 3400 * 1024 * 1024, NativeContext: 256000,
+		SizeBytes: 3_324_173_934, NativeContext: 262144,
 		MinVRAMBytes: 6 * hardware.GiB, MinRAMBytes: 16 * hardware.GiB, MinAppleBytes: 24 * hardware.GiB,
 	},
 	{
 		Name: "qwen3.5:9b", Purpose: "fast daily coding and tool calls", Kind: CodingModel,
-		SizeBytes: 6600 * 1024 * 1024, NativeContext: 256000,
+		SizeBytes: 6_550_825_550, NativeContext: 262144,
 		MinVRAMBytes: 8 * hardware.GiB, MinRAMBytes: 16 * hardware.GiB, MinAppleBytes: 24 * hardware.GiB,
 	},
 	{
 		Name: "gpt-oss:20b", Purpose: "reasoning and multi-step agents", Kind: Chat,
-		SizeBytes: 14 * hardware.GiB, NativeContext: 128000,
+		SizeBytes: 13_793_441_566, NativeContext: 131072,
 		MinVRAMBytes: 12 * hardware.GiB, MinRAMBytes: 32 * hardware.GiB, MinAppleBytes: 32 * hardware.GiB,
 	},
 	{
 		Name: "devstral-small-2:24b", Purpose: "specialized repository-scale coding agent", Kind: CodingModel,
-		SizeBytes: 15 * hardware.GiB, NativeContext: 384000,
+		SizeBytes: 15_177_374_099, NativeContext: 393216,
 		MinVRAMBytes: 12 * hardware.GiB, MinRAMBytes: 32 * hardware.GiB, MinAppleBytes: 32 * hardware.GiB,
 	},
 	{
 		Name: "qwen3.8:27b", Purpose: "high-quality coding, vision, and tool use", Kind: CodingModel,
-		SizeBytes: 18 * hardware.GiB, NativeContext: 256000,
+		SizeBytes: 17_741_872_154, NativeContext: 262144,
 		MinVRAMBytes: 12 * hardware.GiB, MinRAMBytes: 48 * hardware.GiB, MinAppleBytes: 48 * hardware.GiB,
 	},
 	{
+		Name: "qwen4:35b-a3b", Purpose: "long-context coding, vision, and tool use", Kind: CodingModel,
+		SizeBytes: 36_981_025_364, NativeContext: 1048576,
+		MinVRAMBytes: 16 * hardware.GiB, MinRAMBytes: 64 * hardware.GiB, MinAppleBytes: 48 * hardware.GiB,
+	},
+	{
 		Name: "qwen3.6:35b", Purpose: "heavy coding and reasoning", Kind: CodingModel,
-		SizeBytes: 24 * hardware.GiB, NativeContext: 256000,
+		SizeBytes: 22_621_314_381, NativeContext: 262144,
 		MinVRAMBytes: 16 * hardware.GiB, MinRAMBytes: 64 * hardware.GiB, MinAppleBytes: 64 * hardware.GiB,
 	},
 	{
-		Name: "gemma3:12b", Purpose: "vision, screenshots, and general chat", Kind: VisionModel,
-		SizeBytes: 8100 * 1024 * 1024, NativeContext: 128000,
+		Name: "gemma4:e2b", Purpose: "lightweight vision and screenshots", Kind: VisionModel,
+		SizeBytes: 4_587_156_505, NativeContext: 131072,
+		MinVRAMBytes: 6 * hardware.GiB, MinRAMBytes: 16 * hardware.GiB, MinAppleBytes: 24 * hardware.GiB,
+	},
+	{
+		Name: "gemma4:12b", Purpose: "vision, screenshots, and tool calls", Kind: VisionModel,
+		SizeBytes: 8_021_618_941, NativeContext: 262144,
+		MinVRAMBytes: 8 * hardware.GiB, MinRAMBytes: 24 * hardware.GiB, MinAppleBytes: 24 * hardware.GiB,
+	},
+	{
+		Name: "gemma3:12b", Purpose: "previous-generation vision and chat", Kind: VisionModel,
+		SizeBytes: 8_164_039_732, NativeContext: 131072,
 		MinVRAMBytes: 8 * hardware.GiB, MinRAMBytes: 24 * hardware.GiB, MinAppleBytes: 24 * hardware.GiB,
 	},
 	{
 		Name: "qwen3-coder-next", Purpose: "very large repository-scale coding", Kind: CodingModel,
-		SizeBytes: 52 * hardware.GiB, NativeContext: 256000,
+		SizeBytes: 51_741_611_823, NativeContext: 262144,
 		MinVRAMBytes: 24 * hardware.GiB, MinRAMBytes: 64 * hardware.GiB, MinAppleBytes: 64 * hardware.GiB,
 	},
 	{
 		Name: "gpt-oss:120b", Purpose: "high-end local reasoning", Kind: Chat,
-		SizeBytes: 65 * hardware.GiB, NativeContext: 128000,
+		SizeBytes: 65_369_819_583, NativeContext: 131072,
 		MinVRAMBytes: 48 * hardware.GiB, MinRAMBytes: 96 * hardware.GiB, MinAppleBytes: 96 * hardware.GiB,
 	},
 	{
 		Name: "qwen3-embedding:0.6b", Purpose: "fast workspace retrieval", Kind: Embedding,
-		SizeBytes: 639 * 1024 * 1024, NativeContext: 32000,
+		SizeBytes: 639_150_858, NativeContext: 32768,
 		MinVRAMBytes: 6 * hardware.GiB, MinRAMBytes: 16 * hardware.GiB, MinAppleBytes: 24 * hardware.GiB,
 	},
 	{
 		Name: "qwen3-embedding:4b", Purpose: "higher-quality workspace retrieval", Kind: Embedding,
-		SizeBytes: 2500 * 1024 * 1024, NativeContext: 40000,
+		SizeBytes: 2_496_704_041, NativeContext: 40960,
+		MinVRAMBytes: 8 * hardware.GiB, MinRAMBytes: 24 * hardware.GiB, MinAppleBytes: 24 * hardware.GiB,
+	},
+	{
+		Name: "qwen3-embedding:8b", Purpose: "large workspace retrieval", Kind: Embedding,
+		SizeBytes: 4_676_805_193, NativeContext: 40960,
 		MinVRAMBytes: 8 * hardware.GiB, MinRAMBytes: 24 * hardware.GiB, MinAppleBytes: 24 * hardware.GiB,
 	},
 	communityModel(communitySpec{
@@ -147,7 +168,7 @@ var catalog = []Model{
 		Name: "devstral-small-2-24b-abliterated:q4_k_m", Purpose: "repository-scale coding with reduced refusals", Kind: CodingModel,
 		Publisher: "mradermacher", Quantization: "Q4_K_M", SizeBytes: 14333914176, NativeContext: 384000,
 		MinVRAMGiB: 12, MinRAMGiB: 32, MinAppleGiB: 32,
-		Repository: "mradermacher/Devstral-Small-2-24B-Instruct-abliterated-GGUF", Revision: "b665ca350e2c0d171e4e2be5912ebd21a829fdcf",
+		Repository: "mradermacher/Devstral-Small-2-24B-Instruct-abliterated-GGUF", Revision: "09dc967f831cfcd861e5a48323940df49392123f",
 		Filename: "Devstral-Small-2-24B-Instruct-abliterated.Q4_K_M.gguf", SHA256: "6f906d34e49035b49079d6a98567ca95baa01b987f9838284628e5100a870ca1",
 		License: "Apache-2.0", Directory: "devstral-small-2-24b-abliterated-q4-k-m",
 	}),
@@ -155,7 +176,7 @@ var catalog = []Model{
 		Name: "qwen3.8-27b-heretic:q4_k_m", Purpose: "uncensored 27B coding and reasoning; balanced size", Kind: CodingModel,
 		Publisher: "0bserverx", Quantization: "Q4_K_M", SizeBytes: 16547399968, NativeContext: 256000,
 		MinVRAMGiB: 16, MinRAMGiB: 48, MinAppleGiB: 48,
-		Repository: "0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF", Revision: "20b94f0613b632b4848bbe3b1e05d9ee0c2b1608",
+		Repository: "0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF", Revision: "ab8d7bd81d03117501e4da60cccdff4c80f0eea0",
 		Filename: "RVN-Q4_K_M.gguf", SHA256: "6c6789d3eac010a66dd14fc2e77b83b344d82d541937777cff4ea7b8e91d0a95",
 		License: "Apache-2.0", Directory: "qwen3.8-27b-heretic-q4-k-m",
 	}),
@@ -163,7 +184,7 @@ var catalog = []Model{
 		Name: "qwen3.8-27b-heretic:q5_k_m", Purpose: "uncensored 27B coding and reasoning; higher quality", Kind: CodingModel,
 		Publisher: "0bserverx", Quantization: "Q5_K_M", SizeBytes: 19231099168, NativeContext: 256000,
 		MinVRAMGiB: 20, MinRAMGiB: 48, MinAppleGiB: 48,
-		Repository: "0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF", Revision: "20b94f0613b632b4848bbe3b1e05d9ee0c2b1608",
+		Repository: "0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF", Revision: "ab8d7bd81d03117501e4da60cccdff4c80f0eea0",
 		Filename: "RVN-Q5_K_M.gguf", SHA256: "3996e017c40d7389a865453e2887d6d2952cbefe44c167bac47f0d9f454b9af0",
 		License: "Apache-2.0", Directory: "qwen3.8-27b-heretic-q5-k-m",
 	}),
@@ -321,11 +342,19 @@ func contextReserve(context int) uint64 {
 }
 
 func selectPreset(models []Model, workload Workload) {
+	coder := "devstral-small-2:24b"
+	if model := find(models, "qwen4:35b-a3b"); model != nil && model.Fit == Fast {
+		coder = model.Name
+	}
+	vision := "gemma4:12b"
+	if model := find(models, vision); model == nil || !model.Compatible {
+		vision = "gemma4:e2b"
+	}
 	preferred := map[Workload][]string{
-		Coding:   {"qwen3.5:9b", "devstral-small-2:24b", "qwen3-embedding:0.6b"},
+		Coding:   {"qwen3.5:9b", coder, "qwen3-embedding:0.6b"},
 		General:  {"qwen3.5:9b", "gpt-oss:20b", "qwen3-embedding:0.6b"},
-		Vision:   {"gemma3:12b", "qwen3.5:9b"},
-		Complete: {"qwen3.5:9b", "gpt-oss:20b", "gemma3:12b", "qwen3-embedding:4b"},
+		Vision:   {vision, "qwen3.5:9b"},
+		Complete: {"qwen3.5:9b", "gpt-oss:20b", vision, "qwen3-embedding:4b"},
 	}
 	if workload == Minimal {
 		selectMinimal(models)

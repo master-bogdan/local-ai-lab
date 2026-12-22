@@ -15,6 +15,11 @@
   ],
   "packageRules": [
     {
+      "description": "Intermediate Qdrant versions must stay in migration order",
+      "matchFileNames": ["deploy/upgrades/**"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["gomod"],
       "rangeStrategy": "pin"
     },

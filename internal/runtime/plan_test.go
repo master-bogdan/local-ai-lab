@@ -1,6 +1,8 @@
 package runtime_test
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -48,7 +50,7 @@ func TestCommunityModelUsesPinnedVerifiedArtifact(t *testing.T) {
 	if found.Artifact.SHA256 != "6c6789d3eac010a66dd14fc2e77b83b344d82d541937777cff4ea7b8e91d0a95" {
 		t.Fatalf("unexpected artifact: %#v", found.Artifact)
 	}
-	if !strings.Contains(found.Artifact.URL, "/resolve/20b94f0613b632b4848bbe3b1e05d9ee0c2b1608/RVN-Q4_K_M.gguf") {
+	if !strings.Contains(found.Artifact.URL, "/resolve/ab8d7bd81d03117501e4da60cccdff4c80f0eea0/RVN-Q4_K_M.gguf") {
 		t.Fatalf("artifact URL is not revision-pinned: %s", found.Artifact.URL)
 	}
 	if found.Artifact.Path != "models/ollama/imports/qwen3.8-27b-heretic-q4-k-m/RVN-Q4_K_M.gguf" {
@@ -71,6 +73,8 @@ func TestPlanExportsConfiguredContextAndEmbeddingModel(t *testing.T) {
 	for _, wanted := range []string{
 		"OLLAMA_CONTEXT_LENGTH=16384",
 		"EMBEDDING_MODEL=qwen3-embedding:4b",
+		fmt.Sprintf("LOCAL_AI_UID=%d", os.Getuid()),
+		fmt.Sprintf("LOCAL_AI_GID=%d", os.Getgid()),
 	} {
 		if !strings.Contains(environment, wanted) {
 			t.Fatalf("runtime environment is missing %q:\n%s", wanted, environment)
@@ -175,7 +179,7 @@ func TestCUDAComfyInstallBuildsLocalImage(t *testing.T) {
 
 func TestKnowledgeStartPlanStartsOnlyOllamaAndQdrant(t *testing.T) {
 	plan := labruntime.KnowledgeStartPlan(config.Installation{Platform: "linux", Services: config.Services{Knowledge: true}})
-	if len(plan.Steps) != 1 {
+	if len(plan.Steps) != 2 || plan.Steps[1].Kind != labruntime.WaitHTTP {
 		t.Fatalf("unexpected knowledge start plan: %#v", plan.Steps)
 	}
 	step := plan.Steps[0]

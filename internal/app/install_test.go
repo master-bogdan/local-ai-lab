@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/master-bogdan/local-ai-lab/internal/app"
@@ -118,7 +119,7 @@ func TestInstallerReusesPreviousSetupAfterHardwareValidation(t *testing.T) {
 	)
 	preset := &app.InstallPreset{
 		Workload: models.Coding,
-		Models:   []string{"qwen3.5:9b", "qwen3-embedding:0.6b"},
+		Models:   []string{"qwen3.5:9b", "gemma3:12b", "qwen3-embedding:0.6b"},
 		Services: config.Services{Search: true, Knowledge: true},
 	}
 
@@ -132,7 +133,7 @@ func TestInstallerReusesPreviousSetupAfterHardwareValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if installation.ModelProfile != "coding" || len(installation.Models) != 2 {
+	if installation.ModelProfile != "coding" || !slices.Equal(installation.Models, preset.Models) {
 		t.Fatalf("reused setup = %#v", installation)
 	}
 }

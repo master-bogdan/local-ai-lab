@@ -165,7 +165,8 @@ func (r Runner) rollbackApplication(ctx context.Context) error {
 	confirmed, err := r.terminal.Review(
 		"Roll back Local AI Lab",
 		"Managed tools and lab data remain unchanged",
-		"PREVIOUS VERSION\n"+previous,
+		"PREVIOUS VERSION\n"+previous+"\n\nRolling back cannot reverse database upgrades. "+
+			"Restore a matching backup before starting older services.",
 		"Roll back",
 		false,
 	)
@@ -424,7 +425,9 @@ func verifyReleaseWithGitHub(
 
 func removeBuiltImages(ctx context.Context) {
 	for _, image := range []string{
+		"local-ai-lab/comfyui-cuda:0.49.0",
 		"local-ai-lab/comfyui-cuda:0.29.0",
+		"local-ai-lab/comfyui-rocm:0.49.0",
 		"local-ai-lab/comfyui-rocm:0.29.0",
 	} {
 		_ = exec.CommandContext(ctx, "docker", "image", "rm", image).Run()

@@ -78,6 +78,14 @@ Main actions:
 
 Services can remain running after the TUI exits. Exit flow asks whether to keep them running or stop them. Reopen `local-ai-lab` later to inspect or stop them.
 
+## Upgrading from v0.2
+
+1. Stop lab services and back up your data directory. The default is `data` under the [local data root](#local-data). Include the entire `qdrant` directory if you use workspace search or Open WebUI.
+2. Choose **Application** → **Check for updates** and restart `local-ai-lab`. Existing model selections stay in place. Choose **Manage models** to download new models.
+3. On the first start with existing Qdrant collections, confirm the upgrade after checking your backup. The lab runs Qdrant 1.19.2 and 1.20.4 in order before starting 1.21.0. If interrupted, start again to resume from the last completed step. Fresh installations skip these steps.
+
+The [Qdrant upgrade](https://qdrant.tech/documentation/upgrades/) changes the index on disk. Rolling back the application leaves databases at their newer versions. Restore the matching backup before starting older services.
+
 ## Included Tools
 
 | Tool | Purpose |
@@ -107,7 +115,7 @@ Choose **Application** -> **Uninstall** for application-only removal, full remov
 
 ## Development
 
-From a source checkout:
+Use the Go version in [go.mod](go.mod). From a source checkout, run the control center or the tests with Make.
 
 ```bash
 make start
@@ -115,6 +123,14 @@ make test
 ```
 
 `make start` builds a repository-local development binary and uses the same lab data as an installed release. It does not install a global command.
+
+`make check` verifies dependencies, formatting, static analysis, race tests and known Go vulnerabilities. `make check-deploy` checks Compose configurations, the Grafana dashboard and Prometheus rules with Docker Compose and jq.
+
+To test the Qdrant upgrade, leave loopback port 6333 free and run the following command. It creates a disposable Compose project, writes a sample vector under Qdrant 1.18.3 and searches for it after the upgrade.
+
+```bash
+go test -count=1 -tags=integration -run TestQdrantUpgradePreservesWorkspaceSearch ./internal/runtime
+```
 
 ## License
 

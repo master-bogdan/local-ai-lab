@@ -1,11 +1,15 @@
-FROM rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.10.0@sha256:4449f856653602317e4101a76fce599c7fcd58ccec2e539951fce5f73083179e
+FROM rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0@sha256:fe66c7b7b2d746d028471685eab44b399c8a31b89a66bf5ca6c6473cd5432fb1
 
-ARG COMFYUI_VERSION=v0.29.0
-ARG COMFYUI_COMMIT=a8c44f9b2a0678ac4082e3529a3f43db7472acfe
+ARG COMFYUI_VERSION=v0.49.0
+ARG COMFYUI_COMMIT=81ede5430d11d1b4020e8bf0d84fbf990896696e
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
+    && apt-get install -y --no-install-recommends git python3-venv \
     && rm -rf /var/lib/apt/lists/*
+
+# Keep the image's GPU-enabled PyTorch while isolating ComfyUI dependencies.
+RUN python3 -m venv --system-site-packages /opt/comfyui-venv
+ENV PATH="/opt/comfyui-venv/bin:${PATH}"
 
 WORKDIR /workspace
 RUN git init ComfyUI \
@@ -16,5 +20,6 @@ RUN git init ComfyUI \
 	&& python -m pip install --no-cache-dir -r ComfyUI/requirements.txt
 
 WORKDIR /workspace/ComfyUI
+RUN python -c "import torch, torchvision; assert torch.version.hip"
 EXPOSE 8188
 CMD ["python", "main.py", "--listen", "0.0.0.0", "--port", "8188"]

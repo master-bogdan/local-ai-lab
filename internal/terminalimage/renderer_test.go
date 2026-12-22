@@ -58,6 +58,9 @@ func TestRenderUsesSelectedTerminalProtocol(t *testing.T) {
 			if err := renderer.Render(&output, path, 12, 6); err != nil {
 				t.Fatal(err)
 			}
+			if tt.protocol == terminalimage.Kitty && !strings.Contains(output.String(), "q=2") {
+				t.Fatal("Kitty preview must disable terminal replies")
+			}
 			if !strings.Contains(output.String(), tt.marker) {
 				t.Fatalf("%s output is missing protocol marker %q", tt.protocol, tt.marker)
 			}

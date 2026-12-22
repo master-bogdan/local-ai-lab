@@ -19,9 +19,30 @@ type interactivePlanExecutor struct {
 }
 
 func (e interactivePlanExecutor) Execute(ctx context.Context, plan labruntime.Plan) error {
+	versions, err := plan.QdrantUpgrades()
+	if err != nil {
+		return err
+	}
+	if len(versions) > 0 {
+		confirmed, err := e.terminal.Review(
+			"Upgrade Qdrant collections", "Stop services and make a backup before continuing",
+			"STORAGE\n"+plan.QdrantDir+"\n\nINTERMEDIATE VERSIONS\n"+strings.Join(versions, " → ")+
+				"\n\nThis stops Open WebUI and Qdrant and upgrades the index in place. "+
+				"Rolling back the app cannot undo the upgrade. Only continue with data managed by Local AI Lab.",
+			"Upgrade index", true,
+		)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			return ui.ErrInterrupted
+		}
+	}
 	title, success := planPresentation(plan)
 	return e.terminal.RunTask(ctx, title, success, func(taskContext context.Context, output io.Writer) error {
-		executor := labruntime.CommandExecutor{Dir: e.appRoot, Stdout: output, Stderr: output}
+		executor := labruntime.CommandExecutor{
+			Dir: e.appRoot, Stdout: output, Stderr: output, AllowQdrantUpgrade: len(versions) > 0,
+		}
 		return executor.Execute(taskContext, plan)
 	})
 }

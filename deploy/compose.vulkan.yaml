@@ -1,6 +1,6 @@
 services:
   ollama:
-    image: ollama/ollama:0.32.5@sha256:4dea9fb511947e24a84237bb636b0203abcb2ff0d3fbc7b4ff865deb91362131
+    image: ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
     restart: "no"
     environment:
       OLLAMA_HOST: 0.0.0.0:11434
@@ -13,7 +13,7 @@ services:
     devices:
       - /dev/dri:/dev/dri
     volumes:
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/ollama:/root/.ollama
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/ollama:/root/.ollama:Z
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s

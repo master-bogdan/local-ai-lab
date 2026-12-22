@@ -1,6 +1,6 @@
 services:
   ollama:
-    image: ollama/ollama:0.32.5-rocm@sha256:f5d30b387649cf60baa2678a88240eb5c9a5f43382a1c965b18c798deebee4d1
+    image: ollama/ollama:0.40.25-rocm@sha256:8fe02f1eac700d5149e154bb9ac9297ef192abaff0e0756a39912c8961d13e07
     restart: "no"
     environment:
       OLLAMA_HOST: 0.0.0.0:11434
@@ -16,7 +16,7 @@ services:
       - video
       - render
     volumes:
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/ollama:/root/.ollama
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/ollama:/root/.ollama:Z
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s
@@ -25,7 +25,7 @@ services:
       start_period: 10s
 
   comfyui:
-    image: local-ai-lab/comfyui-rocm:0.29.0
+    image: local-ai-lab/comfyui-rocm:0.49.0
     build:
       context: ./comfy
       dockerfile: Dockerfile.rocm
@@ -42,6 +42,6 @@ services:
     security_opt:
       - seccomp=unconfined
     volumes:
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/comfyui:/workspace/ComfyUI/models
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/comfyui/output:/workspace/ComfyUI/output
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/comfyui/input:/workspace/ComfyUI/input
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/models/comfyui:/workspace/ComfyUI/models:Z
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/comfyui/output:/workspace/ComfyUI/output:Z
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/comfyui/input:/workspace/ComfyUI/input:Z

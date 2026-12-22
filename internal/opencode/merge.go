@@ -92,12 +92,12 @@ func setDefaultModels(document map[string]any, modelNames []string, profile stri
 		return
 	}
 	small := preferred(chatModels, []string{"qwen3.5:4b", "qwen3.5:9b"})
-	primaryOrder := []string{"gpt-oss:120b", "gpt-oss:20b", "qwen3.6:35b", "qwen3.8:27b", "qwen3.5:9b"}
+	primaryOrder := []string{"gpt-oss:120b", "gpt-oss:20b", "qwen4:35b-a3b", "qwen3.6:35b", "qwen3.8:27b", "qwen3.5:9b"}
 	switch profile {
 	case "coding":
-		primaryOrder = []string{"qwen3-coder-next", "devstral-small-2:24b", "qwen3.6:35b", "qwen3.8:27b", "qwen3.5:9b"}
+		primaryOrder = []string{"qwen4:35b-a3b", "qwen3-coder-next", "devstral-small-2:24b", "qwen3.6:35b", "qwen3.8:27b", "qwen3.5:9b"}
 	case "vision":
-		primaryOrder = []string{"gemma3:12b", "qwen3.5:9b"}
+		primaryOrder = []string{"gemma4:12b", "gemma4:e2b", "gemma3:12b", "qwen3.5:9b"}
 	}
 	document["small_model"] = "ollama/" + small
 	document["model"] = "ollama/" + preferred(chatModels, primaryOrder)
@@ -115,5 +115,5 @@ func preferred(available, preference []string) string {
 }
 
 func displayName(name string) string {
-	return strings.NewReplacer("qwen", "Qwen ", ":", " ", "gpt-oss", "GPT-OSS").Replace(name)
+	return strings.NewReplacer("qwen", "Qwen ", "gemma", "Gemma ", ":", " ", "gpt-oss", "GPT-OSS").Replace(name)
 }

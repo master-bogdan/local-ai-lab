@@ -172,7 +172,7 @@ func (r Renderer) renderKitty(output io.Writer, source image.Image, columns, row
 	var encoded bytes.Buffer
 	err := kitty.EncodeGraphics(&encoded, source, &kitty.Options{
 		Action: kitty.TransmitAndPut, Format: kitty.PNG,
-		Chunk: true, Columns: columns, Rows: rows, Quite: 2,
+		Chunk: true, Columns: columns, Rows: rows, Quiet: 2,
 	})
 	if err != nil {
 		return err

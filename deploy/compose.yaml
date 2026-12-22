@@ -2,7 +2,7 @@ name: local-ai-lab
 
 services:
   searxng:
-    image: searxng/searxng:2026.7.28-c01178d03@sha256:5d6d903ab82afa56ee32792d477f36bc63d3e5ca04fcb6947e28a5cfd987fad3
+    image: searxng/searxng:2026.12.22-3d7dbb6a3@sha256:56b2e6d3c3d1ba7dc91d85404a84fadf9138e7ccb88bdd55571f2840390354e6
     restart: "no"
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:?SEARXNG_SECRET is required}
@@ -10,39 +10,39 @@ services:
     ports:
       - "127.0.0.1:8088:8080"
     volumes:
-      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/cache/searxng:/var/cache/searxng
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro,Z
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/cache/searxng:/var/cache/searxng:Z
 
   qdrant:
-    image: qdrant/qdrant:v1.18.3@sha256:0bd98fa7977f1e75694779359ca4e212822e5a71334e28421182f72f209d5286
+    image: qdrant/qdrant:v1.21.0@sha256:2cbc4543e574deb7df55e41eea0acfe577765ed5c3eebd850e9b6000466aeb23
     restart: "no"
     ports:
       - "127.0.0.1:6333:6333"
     volumes:
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/qdrant:/qdrant/storage
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/qdrant:/qdrant/storage:Z
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:v0.11.0@sha256:72c0ba641ba75e7aa52655cb242570906ececd09b1140fb736483038a22b3228
+    image: ghcr.io/open-webui/open-webui:v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076
     restart: "no"
     environment:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       WEBUI_AUTH: "true"
       WEBUI_NAME: Local AI Lab
-      ENABLE_RAG_WEB_SEARCH: "true"
-      RAG_WEB_SEARCH_ENGINE: searxng
-      RAG_WEB_SEARCH_RESULT_COUNT: "5"
+      ENABLE_WEB_SEARCH: "true"
+      WEB_SEARCH_ENGINE: searxng
+      WEB_SEARCH_RESULT_COUNT: "5"
       SEARXNG_QUERY_URL: http://searxng:8080/search?q=<query>
       VECTOR_DB: qdrant
       QDRANT_URI: http://qdrant:6333
-      RAG_EMBEDDING_ENGINE: ollama
-      RAG_EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
+      EMBEDDING_ENGINE: ollama
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
     ports:
       - "127.0.0.1:3000:8080"
     volumes:
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/open-webui:/app/backend/data
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/open-webui:/app/backend/data:Z
 
   cadvisor:
-    image: ghcr.io/google/cadvisor:v0.60.5@sha256:763aecf1c32c2be8a1a75f9abfc2fc461005c9dbbaa39cb356b354aac1296dbe
+    image: ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916
     restart: "no"
     privileged: true
     devices:
@@ -57,7 +57,8 @@ services:
       - /dev/disk:/dev/disk:ro
 
   prometheus:
-    image: prom/prometheus:v3.13.1@sha256:3c42b892cf723fa54d2f262c37a0e1f80aa8c8ddb1da7b9b0df9455a35a7f893
+    user: "${LOCAL_AI_UID:-65534}:${LOCAL_AI_GID:-65534}"
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: "no"
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -65,12 +66,13 @@ services:
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
-      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./monitoring/prometheus/rules:/etc/prometheus/rules:ro
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/prometheus:/prometheus
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,Z
+      - ./monitoring/prometheus/rules:/etc/prometheus/rules:ro,Z
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/prometheus:/prometheus:Z
 
   grafana:
-    image: grafana/grafana:13.1.1@sha256:7cb8c64c4d57a57e734073f3cc94620adb24a0acb929bd80ba9f14017e3a975b
+    user: "${LOCAL_AI_UID:-472}:${LOCAL_AI_GID:-0}"
+    image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     restart: "no"
     environment:
       GF_SECURITY_ADMIN_USER: admin
@@ -79,6 +81,6 @@ services:
     ports:
       - "127.0.0.1:3002:3000"
     volumes:
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/grafana:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro,Z
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro,Z
+      - ${LOCAL_AI_DATA_DIR:?LOCAL_AI_DATA_DIR is required}/services/grafana:/var/lib/grafana:Z
