@@ -8,11 +8,11 @@
 
 <p>By <a href="https://github.com/master-bogdan">Bogdan Shchavinskyi</a> at <a href="https://bogdanlabs.dev">bogdanlabs.dev</a>.</p>
 
-<p><a href="#install">Install</a> · <a href="#requirements">Requirements</a> · <a href="#models">Models</a> · <a href="#comfyui-image-packs">Image packs</a> · <a href="#upgrading-from-v02">Upgrade</a></p>
+<p><a href="#install">Install</a> · <a href="#requirements">Requirements</a> · <a href="#models">Models</a> · <a href="#community-models">Uncensored models</a> · <a href="#comfyui-image-packs">Image packs</a> · <a href="#upgrading-from-v02">Upgrade</a></p>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/tui-models.png">
-  <img src="assets/tui-demo.gif" width="1200" alt="Local AI Lab terminal interface recommending local models for detected hardware">
+  <img src="assets/tui-demo.gif" width="1200" alt="Local AI Lab model picker showing Qwen 4, Gemma 4, embeddings and the a key that reveals uncensored community models">
 </picture>
 
 </div>
@@ -100,7 +100,7 @@ The [Qdrant upgrade](https://qdrant.tech/documentation/upgrades/) changes the in
 
 During setup, choose **Minimal** for one fast chat model, **Coding agent** for repository work, or **Vision** for screenshots. **General and reasoning** adds a reasoning model when it fits. **Complete lab** combines coding, reasoning, vision and retrieval. **Custom** starts with an empty selection.
 
-In the picker, press **Tab** to filter by task, **Space** to toggle a model and **Enter** to review your choices. To add a model later, open **Manage models** → **Install model** and enter the exact name from the table, such as `gemma4:12b`.
+In the picker, press **Tab** to filter by task, **a** to browse [uncensored community models](#community-models), **Space** to toggle a model and **Enter** to review your choices. To add a model later, open **Manage models** → **Install model** and enter the exact name from the table, such as `gemma4:12b`.
 
 ### How to read the tables
 
@@ -141,10 +141,9 @@ Vision presets prefer Gemma 4 12B and fall back to E2B on smaller systems. Works
 
 ### Community models
 
-Press **a** in the picker to switch from **Standard** to **Uncensored**. These community models require explicit confirmation. Presets never select them. Tool calling is unverified. The lab downloads each file from a [pinned revision](internal/models/catalog.go) and verifies its SHA-256 checksum before importing it into Ollama. Allow space for both the download and the import.
+To see all five **uncensored models**, set the task filter to **All** with **Tab**. Press **a** to cycle through **Standard** → **Uncensored** → **All**.
 
-<details>
-<summary>Show community models and publishers</summary>
+Presets never select these models. They require explicit confirmation and tool calling is unverified. The lab downloads each file from a [pinned revision](internal/models/catalog.go) and verifies its SHA-256 checksum before importing it into Ollama. Allow space for both the download and the import.
 
 | Model | Publisher | Download | Linux | Mac | Native tokens |
 |---|---|---:|---:|---:|---:|
@@ -153,8 +152,6 @@ Press **a** in the picker to switch from **Standard** to **Uncensored**. These c
 | `devstral-small-2-24b-abliterated:q4_k_m` | mradermacher | 13.3 GiB | 12 / 32 | 32 | 384,000 |
 | `qwen3.8-27b-heretic:q4_k_m` | 0bserverx | 15.4 GiB | 16 / 48 | 48 | 256,000 |
 | `qwen3.8-27b-heretic:q5_k_m` | 0bserverx | 17.9 GiB | 20 / 48 | 48 | 256,000 |
-
-</details>
 
 ### ComfyUI image packs
 
