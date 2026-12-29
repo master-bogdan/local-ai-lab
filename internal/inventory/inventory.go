@@ -51,6 +51,7 @@ type ProbeResult struct {
 	Local         bool
 	Tools         bool
 	ContextTokens int
+	Models        []string
 }
 
 // ProbeRequest identifies the candidate supplied to a probe.
@@ -85,6 +86,7 @@ type Copy struct {
 	Identity  string
 	Path      string
 	Version   string
+	Models    []string
 }
 
 // Inventory is the read-only result of discovery.
@@ -95,7 +97,7 @@ type Inventory struct {
 var curatedCatalog = []CatalogEntry{
 	{
 		ID: "ollama-native", Component: ComponentOllama, Name: "Ollama", Version: "native",
-		Summary: "Native loopback model runtime", DownloadBytes: 0, DiskBytes: 1 << 30,
+		Summary: "Native loopback model runtime", DownloadBytes: 1_610_612_736, DiskBytes: 1_610_612_736,
 	},
 	{
 		ID: "codex-personal", Component: ComponentCodex, Name: "Codex", Version: "personal",
@@ -105,6 +107,16 @@ var curatedCatalog = []CatalogEntry{
 		ID: "qwen3.5:4b", Component: ComponentChatModel, Name: "Qwen 3.5 4B", Version: "4b",
 		Summary: "Lightweight local chat and tool calls", DownloadBytes: 3_324_173_934,
 		DiskBytes: 3_324_173_934, MinRAMBytes: 16 << 30, ToolSupport: true, Chat: true,
+	},
+	{
+		ID: "qwen3.5:2b", Component: ComponentChatModel, Name: "Qwen 3.5 2B", Version: "2b",
+		Summary: "Lightweight local chat and tool calls for 8 GiB machines", DownloadBytes: 1_610_612_736,
+		DiskBytes: 1_610_612_736, MinRAMBytes: 8 << 30, ToolSupport: true, Chat: true,
+	},
+	{
+		ID: "qwen3.5:0.8b", Component: ComponentChatModel, Name: "Qwen 3.5 0.8B", Version: "0.8b",
+		Summary: "Compact local chat and tool calls for low-memory laptops", DownloadBytes: 536_870_912,
+		DiskBytes: 536_870_912, MinRAMBytes: 4 << 30, ToolSupport: true, Chat: true,
 	},
 	{
 		ID: "qwen3.5:9b", Component: ComponentChatModel, Name: "Qwen 3.5 9B", Version: "9b",
@@ -170,6 +182,7 @@ func Discover(ctx context.Context, in DiscoveryInput) (Inventory, error) {
 			Identity:  result.Identity,
 			Path:      candidate.Path,
 			Version:   result.Version,
+			Models:    append([]string(nil), result.Models...),
 		})
 	}
 	return inventory, nil

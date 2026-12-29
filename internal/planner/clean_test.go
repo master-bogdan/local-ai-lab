@@ -85,3 +85,54 @@ func TestPlanCleanIsRepeatable(t *testing.T) {
 		t.Fatalf("plans differ: %#v, %#v", first, second)
 	}
 }
+
+func TestPlanCleanOffersLightweightModelsOn8GiBMachines(t *testing.T) {
+	plan := PlanClean(CleanInput{
+		RAMBytes:      8 << 30,
+		DiskFreeBytes: 64 << 30,
+		Catalog:       inventory.Catalog(),
+	})
+	if len(plan.Blockers) != 0 {
+		t.Fatalf("8 GiB machine was blocked: %#v", plan.Blockers)
+	}
+	if plan.Runtime.ID != "ollama-native" {
+		t.Fatalf("runtime = %#v", plan.Runtime)
+	}
+	if plan.Runtime.DownloadBytes == 0 {
+		t.Fatal("native Ollama has no download estimate")
+	}
+	if plan.Model.ID != "qwen3.5:0.8b" && plan.Model.ID != "qwen3.5:2b" {
+		t.Fatalf("model = %#v, want a lightweight Qwen 3.5 choice", plan.Model)
+	}
+	if plan.DownloadBytes == 0 {
+		t.Fatal("clean plan has zero download bytes")
+	}
+	if plan.RequiredDiskBytes > plan.AvailableBytes {
+		t.Fatalf("required disk %d exceeds available %d", plan.RequiredDiskBytes, plan.AvailableBytes)
+	}
+}
+
+func TestPlanCleanBlocksGenuinelyInsufficientMachines(t *testing.T) {
+	// 2 GiB RAM is below every curated chat model minimum.
+	ramBlocked := PlanClean(CleanInput{
+		RAMBytes:      2 << 30,
+		DiskFreeBytes: 64 << 30,
+		Catalog:       inventory.Catalog(),
+	})
+	if len(ramBlocked.Blockers) != 1 || !strings.Contains(ramBlocked.Blockers[0], "no lightweight local chat model") {
+		t.Fatalf("memory blockers = %#v", ramBlocked.Blockers)
+	}
+	if (ramBlocked.Model != inventory.CatalogEntry{}) {
+		t.Fatalf("blocked plan selected model %#v", ramBlocked.Model)
+	}
+
+	// 1 GiB free disk cannot hold the runtime plus the smallest chat model.
+	diskBlocked := PlanClean(CleanInput{
+		RAMBytes:      8 << 30,
+		DiskFreeBytes: 1 << 30,
+		Catalog:       inventory.Catalog(),
+	})
+	if len(diskBlocked.Blockers) != 1 || !strings.Contains(diskBlocked.Blockers[0], "insufficient disk") {
+		t.Fatalf("disk blockers = %#v", diskBlocked.Blockers)
+	}
+}

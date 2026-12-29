@@ -101,7 +101,7 @@ func validateEndpoint(endpoint string) error {
 		return errors.New("endpoint must be a numeric loopback address")
 	}
 	if strings.HasPrefix(endpoint, "[") {
-		if !address.Is6() || strings.Contains(host, ".") {
+		if !address.Is6() || address.Is4In6() || strings.Contains(host, ".") {
 			return errors.New("endpoint must be a numeric loopback address")
 		}
 	} else if !address.Is4() {
@@ -114,20 +114,18 @@ func validateEndpoint(endpoint string) error {
 }
 
 func validatePort(portText string) error {
-	if portText == "" || len(portText) > 5 {
+	if portText == "" {
 		return errors.New("endpoint port must be between 1 and 65535")
 	}
+	port := 0
 	for _, character := range portText {
 		if character < '0' || character > '9' {
 			return errors.New("endpoint port must be an explicit decimal number")
 		}
-	}
-	if len(portText) > 1 && portText[0] == '0' {
-		return errors.New("endpoint port must not contain leading zeros")
-	}
-	port := 0
-	for _, character := range portText {
 		port = port*10 + int(character-'0')
+		if port > 65535 {
+			return errors.New("endpoint port must be between 1 and 65535")
+		}
 	}
 	if port < 1 || port > 65535 {
 		return errors.New("endpoint port must be between 1 and 65535")

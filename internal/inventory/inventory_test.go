@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -149,7 +150,7 @@ func TestDiscoveryIsReadOnlyAndDeterministic(t *testing.T) {
 		t.Fatalf("discovery is not deterministic: %#v, %#v", first.Copies, second.Copies)
 	}
 	for index := range first.Copies {
-		if first.Copies[index] != second.Copies[index] {
+		if !reflect.DeepEqual(first.Copies[index], second.Copies[index]) {
 			t.Fatalf("copy %d differs: %#v, %#v", index, first.Copies[index], second.Copies[index])
 		}
 	}

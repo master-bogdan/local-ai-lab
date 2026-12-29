@@ -26,6 +26,7 @@ var (
 	ErrJournalMismatch   = errors.New("operation journal does not match approval")
 	ErrJournalNotFound   = errors.New("operation journal was not found")
 	ErrCleanupNotAllowed = errors.New("cleanup is not allowed for this operation")
+	ErrBusy              = errors.New("operation is already running")
 )
 
 type StepStatus string
@@ -45,11 +46,15 @@ type ComponentState struct {
 }
 
 type State struct {
-	Schema      int                       `json:"schema"`
-	Revision    uint64                    `json:"revision"`
-	OperationID string                    `json:"operationID,omitempty"`
-	Components  map[string]ComponentState `json:"components,omitempty"`
-	UpdatedAt   time.Time                 `json:"updatedAt"`
+	Schema      int    `json:"schema"`
+	Revision    uint64 `json:"revision"`
+	OperationID string `json:"operationID,omitempty"`
+	// CommittedOperations retains the identity of every operation that
+	// committed, so a crashed or replayed journal can be reconciled and
+	// committed actions are never rerun.
+	CommittedOperations []string                  `json:"committedOperations,omitempty"`
+	Components          map[string]ComponentState `json:"components,omitempty"`
+	UpdatedAt           time.Time                 `json:"updatedAt"`
 }
 
 type StepSpec struct {
@@ -66,6 +71,14 @@ type Step struct {
 	Path        string              `json:"path"`
 	Status      StepStatus          `json:"status"`
 	Attempt     int                 `json:"attempt"`
+	// PreExisted records that the step path already existed before this
+	// operation ran. Pre-existing, external, pending, replaced, shared and
+	// symlinked files are never removed by cleanup.
+	PreExisted bool `json:"preExisted,omitempty"`
+	// CreatedArtifact is the platform identity of a regular file that this
+	// operation verified it created. Cleanup removes only artifacts whose
+	// recorded identity still matches the file on disk.
+	CreatedArtifact string `json:"createdArtifact,omitempty"`
 }
 
 type Journal struct {
@@ -108,6 +121,7 @@ func Open(dir string) (*Store, error) {
 func (s *Store) Dir() string         { return s.dir }
 func (s *Store) StatePath() string   { return filepath.Join(s.dir, "state.json") }
 func (s *Store) JournalPath() string { return filepath.Join(s.dir, "journal.json") }
+func (s *Store) LockPath() string    { return filepath.Join(s.dir, "operation.lock") }
 
 func (s *Store) LoadState() (State, error) {
 	s.mu.Lock()
@@ -158,7 +172,15 @@ func (s *Store) Run(ctx context.Context, approval Approval, specs []StepSpec, ac
 	if approval.OperationID == "" {
 		return Journal{}, errors.New("approval operation ID is required")
 	}
+	lockFile, err := acquireFileLock(s.LockPath())
+	if err != nil {
+		return Journal{}, err
+	}
+	defer releaseFileLock(lockFile)
+	return s.runLocked(ctx, approval, specs, action)
+}
 
+func (s *Store) runLocked(ctx context.Context, approval Approval, specs []StepSpec, action StepFunc) (Journal, error) {
 	current, err := s.loadState()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Journal{}, err
@@ -169,49 +191,50 @@ func (s *Store) Run(ctx context.Context, approval Approval, specs []StepSpec, ac
 	if !s.now().Before(approval.ExpiresAt) {
 		return Journal{}, ErrExpiredApproval
 	}
+	if containsCommittedOperation(current.CommittedOperations, approval.OperationID) {
+		// This operation already committed; never rerun its actions.
+		return Journal{}, ErrStaleApproval
+	}
 
 	journal, err := s.loadJournal()
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return Journal{}, err
+	switch {
+	case err == nil:
+		switch {
+		case journal.OperationID == approval.OperationID:
+			if err := validateJournalSpecs(journal.Steps, specs); err != nil {
+				return Journal{}, err
+			}
+			if journal.Completed {
+				return journal, nil
+			}
+		case journal.Revision < approval.Revision &&
+			(journal.Completed || containsCommittedOperation(current.CommittedOperations, journal.OperationID)):
+			// Consecutive operation: the previous journal belongs to an
+			// already committed operation at an older revision. Start a fresh
+			// journal for the new operation.
+			journal = newJournal(approval, specs, s.now)
+			if err := s.writeJournal(journal); err != nil {
+				return Journal{}, err
+			}
+		default:
+			return Journal{}, ErrJournalMismatch
 		}
-		journal = Journal{
-			OperationID: approval.OperationID,
-			Revision:    approval.Revision,
-			Steps:       make([]Step, 0, len(specs)),
-			CreatedAt:   s.now(),
-			UpdatedAt:   s.now(),
-		}
-		for _, spec := range specs {
-			journal.Steps = append(journal.Steps, Step{
-				ID: spec.ID, Description: spec.Description, Ownership: spec.Ownership,
-				Path: spec.Path, Status: StepPending,
-			})
-		}
+	case errors.Is(err, os.ErrNotExist):
+		journal = newJournal(approval, specs, s.now)
 		if err := s.writeJournal(journal); err != nil {
 			return Journal{}, err
 		}
-	} else {
-		if journal.OperationID != approval.OperationID || journal.Revision != approval.Revision {
-			return Journal{}, ErrJournalMismatch
-		}
-		if journal.Completed {
-			return journal, nil
-		}
-		if len(journal.Steps) != len(specs) {
-			return Journal{}, ErrJournalMismatch
-		}
-		for index, spec := range specs {
-			if journal.Steps[index].ID != spec.ID {
-				return Journal{}, ErrJournalMismatch
-			}
-		}
+	default:
+		return Journal{}, err
 	}
 
 	for index := range specs {
 		step := journal.Steps[index]
 		if step.Status == StepCompleted {
 			continue
+		}
+		if step.Attempt == 0 {
+			step.PreExisted = pathPreExisted(step.Path)
 		}
 		step.Status = StepRunning
 		step.Attempt++
@@ -230,6 +253,9 @@ func (s *Store) Run(ctx context.Context, approval Approval, specs []StepSpec, ac
 			return journal, err
 		}
 		step.Status = StepCompleted
+		if !step.PreExisted {
+			step.CreatedArtifact = fileIdentity(step.Path)
+		}
 		journal.Steps[index] = step
 		journal.UpdatedAt = s.now()
 		if err := s.writeJournal(journal); err != nil {
@@ -240,6 +266,7 @@ func (s *Store) Run(ctx context.Context, approval Approval, specs []StepSpec, ac
 	current.Schema = SchemaVersion
 	current.Revision++
 	current.OperationID = ""
+	current.CommittedOperations = appendCommittedOperation(current.CommittedOperations, approval.OperationID)
 	current.UpdatedAt = s.now()
 	if current.Components == nil {
 		current.Components = make(map[string]ComponentState)
@@ -265,6 +292,11 @@ func (s *Store) CleanupManaged(operationID string) ([]string, error) {
 	if operationID == "" {
 		return nil, ErrCleanupNotAllowed
 	}
+	lockFile, err := acquireFileLock(s.LockPath())
+	if err != nil {
+		return nil, err
+	}
+	defer releaseFileLock(lockFile)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -279,26 +311,35 @@ func (s *Store) CleanupManaged(operationID string) ([]string, error) {
 		return nil, ErrJournalMismatch
 	}
 
+	uses := make(map[string]int)
+	for _, step := range journal.Steps {
+		if step.Ownership == inventory.OwnershipManaged && step.Path != "" {
+			uses[filepath.Clean(step.Path)]++
+		}
+	}
+
 	removed := make([]string, 0)
 	for _, step := range journal.Steps {
 		if step.Ownership != inventory.OwnershipManaged || step.Path == "" {
+			continue
+		}
+		// Only verified new artifacts actually created by this operation are
+		// removed. Pre-existing, external, pending, replaced, shared and
+		// symlinked files fail closed and stay untouched.
+		if step.CreatedArtifact == "" {
 			continue
 		}
 		path := filepath.Clean(step.Path)
 		if !s.pathInsideStore(path) {
 			continue
 		}
-		if path == s.StatePath() || path == s.JournalPath() {
+		if path == s.StatePath() || path == s.JournalPath() || path == s.LockPath() {
 			continue
 		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return removed, err
+		if uses[path] > 1 {
+			continue
 		}
-		if !info.Mode().IsRegular() {
+		if fileIdentity(path) != step.CreatedArtifact {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -308,6 +349,67 @@ func (s *Store) CleanupManaged(operationID string) ([]string, error) {
 	}
 	sort.Strings(removed)
 	return removed, nil
+}
+
+func newJournal(approval Approval, specs []StepSpec, now func() time.Time) Journal {
+	journal := Journal{
+		OperationID: approval.OperationID,
+		Revision:    approval.Revision,
+		Steps:       make([]Step, 0, len(specs)),
+		CreatedAt:   now(),
+		UpdatedAt:   now(),
+	}
+	for _, spec := range specs {
+		journal.Steps = append(journal.Steps, Step{
+			ID: spec.ID, Description: spec.Description, Ownership: spec.Ownership,
+			Path: spec.Path, Status: StepPending,
+		})
+	}
+	return journal
+}
+
+// validateJournalSpecs verifies that a persisted or replayed journal still
+// matches the requested step identities, destinations and ownership.
+func validateJournalSpecs(steps []Step, specs []StepSpec) error {
+	if len(steps) != len(specs) {
+		return ErrJournalMismatch
+	}
+	for index, spec := range specs {
+		step := steps[index]
+		if step.ID != spec.ID || step.Path != spec.Path || step.Ownership != spec.Ownership {
+			return ErrJournalMismatch
+		}
+	}
+	return nil
+}
+
+func containsCommittedOperation(operations []string, operationID string) bool {
+	for _, committed := range operations {
+		if committed == operationID {
+			return true
+		}
+	}
+	return false
+}
+
+func appendCommittedOperation(operations []string, operationID string) []string {
+	if containsCommittedOperation(operations, operationID) {
+		return operations
+	}
+	return append(operations, operationID)
+}
+
+// pathPreExisted reports whether a step path already existed before this
+// operation ran. Anything other than a definitive absence is treated as
+// pre-existing so cleanup fails closed.
+func pathPreExisted(path string) bool {
+	if path == "" {
+		return false
+	}
+	if _, err := os.Lstat(path); err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return true
 }
 
 func (s *Store) loadState() (State, error) {

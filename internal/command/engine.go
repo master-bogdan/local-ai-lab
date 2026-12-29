@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,13 @@ type enginePrompt interface {
 	Select(label string, options []ui.Option, defaultValue string) (string, error)
 	Review(title, subtitle, body, confirmLabel string, dangerous bool) (bool, error)
 	Input(label, defaultValue string) (string, error)
+}
+
+// engineProbes carries the read-only discovery probes used by the interactive
+// previews. They are injectable for tests; the defaults never write to the host.
+type engineProbes struct {
+	Ollama inventory.Probe
+	Codex  inventory.Probe
 }
 
 func (r Runner) engine(ctx context.Context, args []string) error {
@@ -44,7 +52,7 @@ func engineMenuOptions() []ui.Option {
 	}
 }
 
-func (r Runner) engineMenu(_ context.Context, prompt enginePrompt) error {
+func (r Runner) engineMenu(ctx context.Context, prompt enginePrompt) error {
 	for {
 		choice, err := prompt.Select("Engine foundation", engineMenuOptions(), "existing")
 		if errors.Is(err, ui.ErrInterrupted) {
@@ -55,11 +63,11 @@ func (r Runner) engineMenu(_ context.Context, prompt enginePrompt) error {
 		}
 		switch choice {
 		case "existing":
-			if err := r.engineExistingPreview(prompt); err != nil && !errors.Is(err, ui.ErrInterrupted) {
+			if err := r.engineExistingPreview(ctx, prompt); err != nil && !errors.Is(err, ui.ErrInterrupted) {
 				return err
 			}
 		case "clean":
-			if err := r.engineCleanPreview(prompt, r.engineResources); err != nil && !errors.Is(err, ui.ErrInterrupted) {
+			if err := r.engineCleanPreview(ctx, prompt, r.resources); err != nil && !errors.Is(err, ui.ErrInterrupted) {
 				return err
 			}
 		case "exit":
@@ -70,15 +78,15 @@ func (r Runner) engineMenu(_ context.Context, prompt enginePrompt) error {
 	}
 }
 
-func (r Runner) engineResources(_ context.Context) (uint64, uint64, error) {
-	report, err := hardware.NewDetector(hardware.HostSystem{}).Detect(context.Background(), r.layout.DefaultDataDir)
+func (r Runner) engineResources(_ context.Context, path string) (uint64, uint64, error) {
+	report, err := hardware.NewDetector(hardware.HostSystem{}).Detect(context.Background(), path)
 	if err != nil {
 		return 0, 0, err
 	}
 	return report.MemoryBytes, report.DiskBytes, nil
 }
 
-func (r Runner) engineExistingPreview(prompt enginePrompt) error {
+func (r Runner) engineExistingPreview(ctx context.Context, prompt enginePrompt) error {
 	in := planner.Input{
 		Endpoint:      "127.0.0.1:11434",
 		CodexPath:     "/usr/local/bin/codex",
@@ -106,7 +114,10 @@ func (r Runner) engineExistingPreview(prompt enginePrompt) error {
 	if in.ContextTokens, err = strconv.Atoi(contextText); err != nil {
 		return errors.New("context tokens must be a decimal number")
 	}
-	in.Running, in.Compatible, in.Local, in.Tools = true, true, true, true
+	if err := r.engineDiscoverExisting(ctx, &in); err != nil {
+		r.terminal.Warn("Existing Ollama + Codex preview blocked: %v", err)
+		return nil
+	}
 
 	plan, err := planner.PlanCodex(in)
 	if err != nil {
@@ -131,13 +142,15 @@ func (r Runner) engineExistingPreview(prompt enginePrompt) error {
 	return nil
 }
 
-func (r Runner) engineCleanPreview(prompt enginePrompt, resources func(context.Context) (uint64, uint64, error)) error {
-	ramBytes, diskBytes, err := resources(context.Background())
-	if err != nil {
+func (r Runner) engineCleanPreview(ctx context.Context, prompt enginePrompt, resources func(context.Context, string) (uint64, uint64, error)) error {
+	labRoot := r.layout.DefaultDataDir
+	var err error
+	if labRoot, err = prompt.Input("Private Lab root", labRoot); err != nil {
 		return err
 	}
-	labRoot := r.layout.DefaultDataDir
-	if labRoot, err = prompt.Input("Private Lab root", labRoot); err != nil {
+	// Query memory and free disk for the chosen destination after path selection.
+	ramBytes, diskBytes, err := resources(ctx, labRoot)
+	if err != nil {
 		return err
 	}
 	plan := planner.PlanClean(planner.CleanInput{
@@ -164,6 +177,43 @@ func (r Runner) engineCleanPreview(prompt enginePrompt, resources func(context.C
 		return ui.ErrInterrupted
 	}
 	r.terminal.Info("Preview acknowledged. No downloads, services, settings or Git state were changed.")
+	return nil
+}
+
+// engineDiscoverExisting verifies the reuse facts with read-only probes. Missing
+// or unverified facts stay false so the planner blocks the preview. Ollama
+// discovery is limited to numeric loopback endpoints and never follows redirects.
+func (r Runner) engineDiscoverExisting(ctx context.Context, in *planner.Input) error {
+	probes := make(map[inventory.Component]inventory.Probe, 2)
+	if r.probes.Ollama != nil {
+		probes[inventory.ComponentOllama] = r.probes.Ollama
+	}
+	if r.probes.Codex != nil {
+		probes[inventory.ComponentCodex] = r.probes.Codex
+	}
+	found, err := inventory.Discover(ctx, inventory.DiscoveryInput{
+		Endpoint: in.Endpoint,
+		Candidates: []inventory.Candidate{
+			{Component: inventory.ComponentOllama, Path: in.Endpoint},
+			{Component: inventory.ComponentCodex, Path: in.CodexPath},
+		},
+		Probes: probes,
+	})
+	if err != nil {
+		return err
+	}
+	for _, discovered := range found.Copies {
+		switch discovered.Entry.Component {
+		case inventory.ComponentOllama:
+			in.Running = true
+			in.Local = slices.Contains(discovered.Models, in.Model)
+		case inventory.ComponentCodex:
+			in.Compatible = true
+		}
+	}
+	if entry, ok := inventory.LookupCatalog(in.Model); ok {
+		in.Tools = entry.ToolSupport
+	}
 	return nil
 }
 
@@ -194,8 +244,8 @@ func engineCleanBody(plan planner.CleanPlan, labRoot string) string {
 		body.WriteString("Model        " + plan.Model.Name + " " + plan.Model.Version + "\n")
 	}
 	body.WriteString("Lab root     " + labRoot + "\n")
-	body.WriteString("Downloads    " + engineFormatBytes(plan.DownloadBytes) + "\n")
-	body.WriteString("Disk needed  " + engineFormatBytes(plan.RequiredDiskBytes) + "\n")
+	body.WriteString("Downloads    " + engineFormatBytes(plan.DownloadBytes) + " (estimated)\n")
+	body.WriteString("Disk needed  " + engineFormatBytes(plan.RequiredDiskBytes) + " (estimated)\n")
 	body.WriteString("Disk free    " + engineFormatBytes(plan.AvailableBytes) + "\n")
 	body.WriteString("Docker       not used\n")
 	body.WriteString("GPU gate     none\n")
