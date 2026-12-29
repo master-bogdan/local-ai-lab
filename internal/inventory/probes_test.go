@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,12 +17,23 @@ import (
 type recordingTransport struct {
 	mu        sync.Mutex
 	urls      []string
+	bodies    []string
 	responder func(*http.Request) (*http.Response, error)
 }
 
 func (t *recordingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	t.mu.Lock()
 	t.urls = append(t.urls, request.URL.String())
+	body := ""
+	if request.Body != nil {
+		payload, err := io.ReadAll(request.Body)
+		if err != nil {
+			t.mu.Unlock()
+			return nil, err
+		}
+		body = string(payload)
+	}
+	t.bodies = append(t.bodies, request.Method+" "+body)
 	t.mu.Unlock()
 	return t.responder(request)
 }
@@ -30,6 +42,23 @@ func (t *recordingTransport) recorded() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]string(nil), t.urls...)
+}
+
+func (t *recordingTransport) recordedRequests() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.bodies...)
+}
+
+// pathResponder routes a request by its URL path so a single transport can
+// serve the version, tags and show endpoints with distinct bodies.
+func pathResponder(routes map[string]func(*http.Request) (*http.Response, error)) func(*http.Request) (*http.Response, error) {
+	return func(request *http.Request) (*http.Response, error) {
+		if route, ok := routes[request.URL.Path]; ok {
+			return route(request)
+		}
+		return staticResponse(http.StatusNotFound, `{}`, nil)(request)
+	}
 }
 
 func staticResponse(status int, body string, header http.Header) func(*http.Request) (*http.Response, error) {
@@ -199,5 +228,131 @@ func TestDiscoveryPropagatesObservedModels(t *testing.T) {
 	}
 	if len(got.Copies[0].Models) != 1 || got.Copies[0].Models[0] != "qwen3.5:0.8b" {
 		t.Fatalf("models were not propagated: %#v", got.Copies[0])
+	}
+}
+
+func TestOllamaProbeRejectsRedirectsEvenWithPermissiveInjectedClient(t *testing.T) {
+	transport := &recordingTransport{
+		responder: staticResponse(http.StatusFound, "", http.Header{"Location": []string{"http://192.168.1.1:9999/api/version"}}),
+	}
+	permissive := &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+	}
+	probe := NewOllamaProbe(permissive)
+
+	if _, err := probe(context.Background(), ProbeRequest{
+		Component: ComponentOllama, Endpoint: "127.0.0.1:11434",
+	}); err == nil {
+		t.Fatal("permissive injected client followed a redirect")
+	}
+	if recorded := transport.recorded(); len(recorded) != 1 {
+		t.Fatalf("transport calls = %#v, want exactly the loopback request", recorded)
+	}
+}
+
+func TestOllamaProbeRejectsRemoteModelsFromTagsAndShow(t *testing.T) {
+	transport := &recordingTransport{
+		responder: pathResponder(map[string]func(*http.Request) (*http.Response, error){
+			"/api/version": staticResponse(http.StatusOK, `{"version":"0.9.9"}`, nil),
+			"/api/tags":    staticResponse(http.StatusOK, `{"models":[{"name":"qwen3.5:4b"},{"name":"remote-tagged","remote_host":"example.invalid"},{"name":"remote-model","remote_model":"source:large"}]}`, nil),
+			"/api/show":    staticResponse(http.StatusOK, `{"capabilities":["completion","tools"],"remote_host":"example.invalid"}`, nil),
+		}),
+	}
+	probe := NewOllamaProbe(&http.Client{Transport: transport})
+
+	result, err := probe(context.Background(), ProbeRequest{
+		Component: ComponentOllama, Endpoint: "127.0.0.1:11434", Model: "qwen3.5:4b",
+	})
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	// The selected model's show facts carry remote_host, so it is rejected as
+	// non-local even though its tags entry looked clean, and the remote tags
+	// entries never appear in the listing.
+	if len(result.Models) != 0 {
+		t.Fatalf("models = %#v, want remote models rejected", result.Models)
+	}
+	if result.Tools {
+		t.Fatal("remote selected model was reported as tool-capable")
+	}
+}
+
+func TestOllamaProbeVerifiesSelectedModelCapabilities(t *testing.T) {
+	testCases := []struct {
+		name         string
+		model        string
+		showStatus   int
+		showBody     string
+		wantTools    bool
+		wantInModels bool
+	}{
+		{
+			name: "tools capability", model: "qwen3.5:4b", showStatus: http.StatusOK,
+			showBody: `{"capabilities":["completion","tools"]}`, wantTools: true, wantInModels: true,
+		},
+		{
+			name: "without tools", model: "qwen3.5:4b", showStatus: http.StatusOK,
+			showBody: `{"capabilities":["completion"]}`, wantTools: false, wantInModels: true,
+		},
+		{
+			name: "missing model", model: "not-installed", showStatus: http.StatusNotFound,
+			showBody: `{"error":"model not found"}`, wantTools: false, wantInModels: false,
+		},
+		{
+			name: "remote show facts", model: "qwen3.5:4b", showStatus: http.StatusOK,
+			showBody: `{"capabilities":["completion","tools"],"remote_model":"source:large"}`, wantTools: false, wantInModels: false,
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			transport := &recordingTransport{
+				responder: pathResponder(map[string]func(*http.Request) (*http.Response, error){
+					"/api/version": staticResponse(http.StatusOK, `{"version":"0.9.9"}`, nil),
+					"/api/tags":    staticResponse(http.StatusOK, `{"models":[{"name":"qwen3.5:4b"}]}`, nil),
+					"/api/show":    staticResponse(testCase.showStatus, testCase.showBody, nil),
+				}),
+			}
+			probe := NewOllamaProbe(&http.Client{Transport: transport})
+
+			result, err := probe(context.Background(), ProbeRequest{
+				Component: ComponentOllama, Endpoint: "127.0.0.1:11434", Model: testCase.model,
+			})
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			if result.Tools != testCase.wantTools {
+				t.Fatalf("tools = %v, want %v", result.Tools, testCase.wantTools)
+			}
+			if got := slices.Contains(result.Models, testCase.model); got != testCase.wantInModels {
+				t.Fatalf("models = %#v, want selected model %q present=%v", result.Models, testCase.model, testCase.wantInModels)
+			}
+		})
+	}
+}
+
+func TestOllamaProbeShowRequestCarriesSelectedModelName(t *testing.T) {
+	transport := &recordingTransport{
+		responder: pathResponder(map[string]func(*http.Request) (*http.Response, error){
+			"/api/version": staticResponse(http.StatusOK, `{"version":"0.9.9"}`, nil),
+			"/api/tags":    staticResponse(http.StatusOK, `{"models":[{"name":"qwen3.5:4b"}]}`, nil),
+			"/api/show":    staticResponse(http.StatusOK, `{"capabilities":["completion","tools"]}`, nil),
+		}),
+	}
+	probe := NewOllamaProbe(&http.Client{Transport: transport})
+
+	if _, err := probe(context.Background(), ProbeRequest{
+		Component: ComponentOllama, Endpoint: "127.0.0.1:11434", Model: "qwen3.5:4b",
+	}); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	var showRequest string
+	for _, request := range transport.recordedRequests() {
+		if strings.HasPrefix(request, "POST ") {
+			showRequest = request
+		}
+	}
+	if showRequest != `POST {"name":"qwen3.5:4b"}` {
+		t.Fatalf("show request = %q, want the selected model name in the JSON body", showRequest)
 	}
 }

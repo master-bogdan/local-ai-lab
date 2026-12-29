@@ -569,3 +569,214 @@ func stepIDs(steps []Step) []StepStatus {
 	}
 	return statuses
 }
+
+func TestCleanupManagedForcesRetryToRecreateRemovedArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	approval := mustApprove(t, store, 0)
+	failing := errors.New("injected failure")
+	donePath := filepath.Join(dir, "done")
+	failedPath := filepath.Join(dir, "failed")
+	specs := []StepSpec{
+		{ID: "done", Ownership: inventory.OwnershipManaged, Path: donePath},
+		{ID: "failed", Ownership: inventory.OwnershipManaged, Path: failedPath},
+		{ID: "pending", Ownership: inventory.OwnershipManaged, Path: filepath.Join(dir, "pending")},
+	}
+	var mu sync.Mutex
+	calls := make(map[string]int)
+
+	journal, err := store.Run(context.Background(), approval, specs, func(_ context.Context, step Step) error {
+		mu.Lock()
+		calls[step.ID]++
+		mu.Unlock()
+		if step.ID == "done" {
+			return os.WriteFile(step.Path, []byte("artifact"), 0o600)
+		}
+		if step.ID == "failed" {
+			return failing
+		}
+		return nil
+	})
+	if !errors.Is(err, failing) {
+		t.Fatalf("first Run error = %v, want injected failure", err)
+	}
+
+	// After the failed attempt the user creates their own files: one at the
+	// failed step's path and one elsewhere in the store. Cleanup and the
+	// following retry must preserve both.
+	userFile := filepath.Join(dir, "user-file")
+	if err := os.WriteFile(failedPath, []byte("user"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userFile, []byte("user"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := store.CleanupManaged(approval.OperationID)
+	if err != nil {
+		t.Fatalf("CleanupManaged: %v", err)
+	}
+	if !reflect.DeepEqual(removed, []string{donePath}) {
+		t.Fatalf("removed = %#v, want only the verified created artifact", removed)
+	}
+	if _, err := os.Lstat(userFile); err != nil {
+		t.Fatalf("user file was removed by cleanup: %v", err)
+	}
+	if _, err := os.Lstat(failedPath); err != nil {
+		t.Fatalf("user file at the failed step path was removed by cleanup: %v", err)
+	}
+
+	// The retry must recreate the removed artifact before committing: the
+	// cleanup-unrecorded step runs its action again even though the journal
+	// had marked it completed.
+	recreated := false
+	journal, err = store.Run(context.Background(), approval, specs, func(_ context.Context, step Step) error {
+		mu.Lock()
+		calls[step.ID]++
+		mu.Unlock()
+		if step.ID == "done" {
+			recreated = true
+			return os.WriteFile(step.Path, []byte("artifact"), 0o600)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("retry Run: %v", err)
+	}
+	if !journal.Completed {
+		t.Fatalf("retry journal = %#v", journal)
+	}
+	if !recreated {
+		t.Fatal("retry did not re-run the step whose artifact cleanup removed")
+	}
+	if _, err := os.Stat(donePath); err != nil {
+		t.Fatalf("removed artifact was not recreated before commit: %v", err)
+	}
+	if _, err := os.Lstat(failedPath); err != nil {
+		t.Fatalf("user file at the failed step path did not survive the retry: %v", err)
+	}
+	if calls["done"] != 2 || calls["failed"] != 2 || calls["pending"] != 1 {
+		t.Fatalf("action calls = %#v, want done=2 failed=2 pending=1", calls)
+	}
+}
+
+func TestSameIDRetryWithMismatchedJournalRevisionIsRejected(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	approval := mustApprove(t, store, 0)
+	failing := errors.New("injected failure")
+	specs := []StepSpec{{ID: "one", Ownership: inventory.OwnershipManaged}}
+	if _, err := store.Run(context.Background(), approval, specs, func(context.Context, Step) error {
+		return failing
+	}); !errors.Is(err, failing) {
+		t.Fatalf("first Run error = %v, want injected failure", err)
+	}
+
+	// A same-ID retry whose persisted journal carries a different revision is
+	// rejected before any action runs.
+	payload, err := os.ReadFile(store.JournalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(payload), `"revision": 0`, `"revision": 7`, 1)
+	if tampered == string(payload) {
+		t.Fatal("journal did not contain a revision to tamper with")
+	}
+	if err := os.WriteFile(store.JournalPath(), []byte(tampered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls int
+	if _, err := store.Run(context.Background(), approval, specs, func(context.Context, Step) error {
+		calls++
+		return nil
+	}); !errors.Is(err, ErrJournalMismatch) {
+		t.Fatalf("mismatched journal revision error = %v, want ErrJournalMismatch", err)
+	}
+	if calls != 0 {
+		t.Fatalf("mismatched journal revision ran %d action(s), want 0", calls)
+	}
+}
+
+func TestCleanupManagedPreservesUserFileCreatedBetweenAttempts(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	approval := mustApprove(t, store, 0)
+	failing := errors.New("injected failure")
+	userPath := filepath.Join(dir, "artifact")
+	specs := []StepSpec{{ID: "copy", Ownership: inventory.OwnershipManaged, Path: userPath}}
+	if _, err := store.Run(context.Background(), approval, specs, func(context.Context, Step) error {
+		return failing
+	}); !errors.Is(err, failing) {
+		t.Fatalf("first Run error = %v, want injected failure", err)
+	}
+
+	// The user creates their own file at the failed step's path after the
+	// failure. The no-op retry succeeds; cleanup must never remove the user
+	// file just because it appeared at a managed step path.
+	if err := os.WriteFile(userPath, []byte("user"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Run(context.Background(), approval, specs, func(context.Context, Step) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("retry Run: %v", err)
+	}
+
+	removed, err := store.CleanupManaged(approval.OperationID)
+	if err != nil {
+		t.Fatalf("CleanupManaged: %v", err)
+	}
+	if len(removed) != 0 {
+		t.Fatalf("removed = %#v, want the user file preserved", removed)
+	}
+	data, err := os.ReadFile(userPath)
+	if err != nil || string(data) != "user" {
+		t.Fatalf("user file = %q, read err = %v", data, err)
+	}
+}
+
+func TestCleanupManagedPreservesPathSharedWithExternalStep(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	approval := mustApprove(t, store, 0)
+	failing := errors.New("injected failure")
+	shared := filepath.Join(dir, "shared")
+	specs := []StepSpec{
+		{ID: "managed", Ownership: inventory.OwnershipManaged, Path: shared},
+		{ID: "external", Ownership: inventory.OwnershipExternal, Path: shared},
+	}
+	if _, err := store.Run(context.Background(), approval, specs, func(_ context.Context, step Step) error {
+		if step.ID == "managed" {
+			return os.WriteFile(step.Path, []byte("lab"), 0o600)
+		}
+		return failing
+	}); !errors.Is(err, failing) {
+		t.Fatalf("first Run error = %v, want injected failure", err)
+	}
+
+	// The managed path is shared with an external step, so cleanup must keep
+	// the file even though the managed step completed and recorded it.
+	removed, err := store.CleanupManaged(approval.OperationID)
+	if err != nil {
+		t.Fatalf("CleanupManaged: %v", err)
+	}
+	if len(removed) != 0 {
+		t.Fatalf("removed = %#v, want the shared path preserved", removed)
+	}
+	data, err := os.ReadFile(shared)
+	if err != nil || string(data) != "lab" {
+		t.Fatalf("shared file = %q, read err = %v", data, err)
+	}
+}

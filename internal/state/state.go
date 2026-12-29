@@ -71,9 +71,10 @@ type Step struct {
 	Path        string              `json:"path"`
 	Status      StepStatus          `json:"status"`
 	Attempt     int                 `json:"attempt"`
-	// PreExisted records that the step path already existed before this
-	// operation ran. Pre-existing, external, pending, replaced, shared and
-	// symlinked files are never removed by cleanup.
+	// PreExisted records that the step path already existed when the current
+	// attempt started; it is recomputed on every attempt. Pre-existing files,
+	// user files created between attempts, external, pending, replaced, shared
+	// and symlinked files are never removed by cleanup.
 	PreExisted bool `json:"preExisted,omitempty"`
 	// CreatedArtifact is the platform identity of a regular file that this
 	// operation verified it created. Cleanup removes only artifacts whose
@@ -201,6 +202,11 @@ func (s *Store) runLocked(ctx context.Context, approval Approval, specs []StepSp
 	case err == nil:
 		switch {
 		case journal.OperationID == approval.OperationID:
+			// A same-ID retry whose persisted journal carries a different
+			// revision is rejected before any action runs.
+			if journal.Revision != approval.Revision {
+				return Journal{}, ErrJournalMismatch
+			}
 			if err := validateJournalSpecs(journal.Steps, specs); err != nil {
 				return Journal{}, err
 			}
@@ -233,9 +239,10 @@ func (s *Store) runLocked(ctx context.Context, approval Approval, specs []StepSp
 		if step.Status == StepCompleted {
 			continue
 		}
-		if step.Attempt == 0 {
-			step.PreExisted = pathPreExisted(step.Path)
-		}
+		// Recomputed on every attempt so files that exist at attempt start,
+		// including user files created after a failed attempt, are never
+		// recorded as artifacts created by this operation.
+		step.PreExisted = pathPreExisted(step.Path)
 		step.Status = StepRunning
 		step.Attempt++
 		journal.Steps[index] = step
@@ -288,6 +295,13 @@ func (s *Store) runLocked(ctx context.Context, approval Approval, specs []StepSp
 	return journal, nil
 }
 
+// CleanupManaged removes only verified new artifacts that this operation
+// actually created. Each removed step is un-recorded in the journal: it
+// returns to pending with no created artifact, so a same-approval retry must
+// run its action again and recreate the artifact before the operation can
+// commit. Paths that are pre-existing, external, pending, replaced, shared
+// across steps, symlinked, outside the store or uncertain in any other way
+// fail closed and stay untouched.
 func (s *Store) CleanupManaged(operationID string) ([]string, error) {
 	if operationID == "" {
 		return nil, ErrCleanupNotAllowed
@@ -313,13 +327,13 @@ func (s *Store) CleanupManaged(operationID string) ([]string, error) {
 
 	uses := make(map[string]int)
 	for _, step := range journal.Steps {
-		if step.Ownership == inventory.OwnershipManaged && step.Path != "" {
+		if step.Path != "" {
 			uses[filepath.Clean(step.Path)]++
 		}
 	}
 
 	removed := make([]string, 0)
-	for _, step := range journal.Steps {
+	for index, step := range journal.Steps {
 		if step.Ownership != inventory.OwnershipManaged || step.Path == "" {
 			continue
 		}
@@ -345,7 +359,20 @@ func (s *Store) CleanupManaged(operationID string) ([]string, error) {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return removed, err
 		}
+		// Un-record the removed artifact: the step returns to pending so a
+		// same-approval retry must run its action again and recreate the
+		// artifact before the operation can commit. User files that were
+		// never recorded as created artifacts are never touched.
+		step.Status = StepPending
+		step.CreatedArtifact = ""
+		journal.Steps[index] = step
 		removed = append(removed, path)
+	}
+	if len(removed) > 0 {
+		journal.UpdatedAt = s.now()
+		if err := s.writeJournal(journal); err != nil {
+			return removed, err
+		}
 	}
 	sort.Strings(removed)
 	return removed, nil
@@ -399,9 +426,9 @@ func appendCommittedOperation(operations []string, operationID string) []string 
 	return append(operations, operationID)
 }
 
-// pathPreExisted reports whether a step path already existed before this
-// operation ran. Anything other than a definitive absence is treated as
-// pre-existing so cleanup fails closed.
+// pathPreExisted reports whether a step path already existed when an attempt
+// started. Anything other than a definitive absence is treated as pre-existing
+// so cleanup fails closed.
 func pathPreExisted(path string) bool {
 	if path == "" {
 		return false

@@ -180,9 +180,14 @@ func (r Runner) engineCleanPreview(ctx context.Context, prompt enginePrompt, res
 	return nil
 }
 
-// engineDiscoverExisting verifies the reuse facts with read-only probes. Missing
-// or unverified facts stay false so the planner blocks the preview. Ollama
-// discovery is limited to numeric loopback endpoints and never follows redirects.
+// engineDiscoverExisting verifies the reuse facts with read-only probes. Every
+// fact comes from a verified probe result: the model must appear in the
+// loopback model listing and its /api/show capabilities must include tools,
+// which also supports installed models outside the curated catalog. Codex
+// compatibility requires a verified compatibility fact because an executable's
+// execute bit alone cannot prove it. Missing or unverified facts stay false so
+// the planner blocks the preview. Ollama discovery is limited to numeric
+// loopback endpoints and never follows redirects.
 func (r Runner) engineDiscoverExisting(ctx context.Context, in *planner.Input) error {
 	probes := make(map[inventory.Component]inventory.Probe, 2)
 	if r.probes.Ollama != nil {
@@ -193,6 +198,7 @@ func (r Runner) engineDiscoverExisting(ctx context.Context, in *planner.Input) e
 	}
 	found, err := inventory.Discover(ctx, inventory.DiscoveryInput{
 		Endpoint: in.Endpoint,
+		Model:    in.Model,
 		Candidates: []inventory.Candidate{
 			{Component: inventory.ComponentOllama, Path: in.Endpoint},
 			{Component: inventory.ComponentCodex, Path: in.CodexPath},
@@ -207,12 +213,10 @@ func (r Runner) engineDiscoverExisting(ctx context.Context, in *planner.Input) e
 		case inventory.ComponentOllama:
 			in.Running = true
 			in.Local = slices.Contains(discovered.Models, in.Model)
+			in.Tools = discovered.Tools
 		case inventory.ComponentCodex:
-			in.Compatible = true
+			in.Compatible = discovered.Compatible
 		}
-	}
-	if entry, ok := inventory.LookupCatalog(in.Model); ok {
-		in.Tools = entry.ToolSupport
 	}
 	return nil
 }

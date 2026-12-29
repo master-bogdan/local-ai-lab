@@ -70,17 +70,18 @@ func newEngineRunner(t *testing.T, prompt enginePrompt) Runner {
 }
 
 // successProbes injects read-only probes that verify exactly one local model
-// and one personal Codex executable, without touching the host.
+// with tools capabilities and one personal Codex executable with a verified
+// compatibility fact, without touching the host.
 func successProbes(models []string) engineProbes {
 	return engineProbes{
 		Ollama: func(_ context.Context, request inventory.ProbeRequest) (inventory.ProbeResult, error) {
-			return inventory.ProbeResult{Found: true, Identity: "ollama@" + request.Endpoint, Version: "0.9.9", Models: models}, nil
+			return inventory.ProbeResult{Found: true, Identity: "ollama@" + request.Endpoint, Version: "0.9.9", Models: models, Tools: true}, nil
 		},
 		Codex: func(_ context.Context, request inventory.ProbeRequest) (inventory.ProbeResult, error) {
 			if request.Path == "" {
 				return inventory.ProbeResult{}, errors.New("executable path is required")
 			}
-			return inventory.ProbeResult{Found: true, Identity: request.Path}, nil
+			return inventory.ProbeResult{Found: true, Identity: request.Path, Compatible: true}, nil
 		},
 	}
 }
@@ -225,12 +226,13 @@ func TestEngineExistingPreviewBlocksUnverifiedFacts(t *testing.T) {
 	}
 }
 
-func TestEngineExistingPreviewUsesRealExecutableProbe(t *testing.T) {
+func TestEngineExistingPreviewExecutabilityAloneDoesNotProveCompatibility(t *testing.T) {
 	dir := t.TempDir()
 	codex := filepath.Join(dir, "codex")
 	if err := os.WriteFile(codex, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	var output bytes.Buffer
 	prompt := &recordingEnginePrompt{
 		selects: []string{"existing", "exit"},
 		inputs: []string{
@@ -243,16 +245,58 @@ func TestEngineExistingPreviewUsesRealExecutableProbe(t *testing.T) {
 		reviews: []string{"confirm"},
 	}
 	runner := newEngineRunner(t, prompt)
+	runner.terminal = ui.NewTerminal(bytes.NewBuffer(nil), &output)
+	// The real executable probe verifies existence and the execute bit, but
+	// executability alone cannot prove Codex compatibility, so the preview
+	// must fail closed without a verified compatibility fact.
 	runner.probes.Codex = inventory.NewExecutableProbe()
 
 	if err := runner.engine(context.Background(), nil); err != nil {
 		t.Fatalf("engine: %v", err)
 	}
-	if len(prompt.bodies) != 1 {
-		t.Fatalf("verified executable did not reach the review: %#v", prompt.bodies)
+	if !strings.Contains(output.String(), "codex is not compatible") {
+		t.Fatalf("executability alone did not block the preview:\n%s", output.String())
 	}
-	if !strings.Contains(prompt.bodies[0], "reuse "+codex) {
-		t.Fatalf("review missing reuse line:\n%s", prompt.bodies[0])
+	if len(prompt.bodies) != 0 {
+		t.Fatalf("unverified compatibility reached the review: %#v", prompt.bodies)
+	}
+}
+
+func TestEngineExistingPreviewSupportsNonCatalogToolModel(t *testing.T) {
+	// A model outside the curated catalog is supported when the injected
+	// probes verify it as a local model with tools capabilities.
+	var output bytes.Buffer
+	prompt := &recordingEnginePrompt{
+		selects: []string{"existing", "exit"},
+		inputs: []string{
+			"127.0.0.1:11434",
+			"/home/alice/.local/bin/codex",
+			"/home/alice/.local/share/local-ai-lab",
+			"my-local-tool-model:latest",
+			"65536",
+		},
+		reviews: []string{"confirm"},
+	}
+	runner := newEngineRunner(t, prompt)
+	runner.terminal = ui.NewTerminal(bytes.NewBuffer(nil), &output)
+	runner.probes.Ollama = func(_ context.Context, request inventory.ProbeRequest) (inventory.ProbeResult, error) {
+		if request.Model != "my-local-tool-model:latest" {
+			return inventory.ProbeResult{}, errors.New("unexpected selected model")
+		}
+		return inventory.ProbeResult{
+			Found: true, Identity: "ollama@" + request.Endpoint,
+			Models: []string{"my-local-tool-model:latest"}, Tools: true,
+		}, nil
+	}
+
+	if err := runner.engine(context.Background(), nil); err != nil {
+		t.Fatalf("engine: %v", err)
+	}
+	if len(prompt.bodies) != 1 {
+		t.Fatalf("noncatalog tool model did not reach the review: %#v", prompt.bodies)
+	}
+	if !strings.Contains(prompt.bodies[0], "Model        my-local-tool-model:latest") {
+		t.Fatalf("review missing the noncatalog model:\n%s", prompt.bodies[0])
 	}
 }
 
@@ -364,20 +408,21 @@ func TestEngineRecomputesAfterGoingBack(t *testing.T) {
 }
 
 // endpointSensitiveProbes verifies only the documented loopback endpoint and
-// only the personal Codex executable used by the second pass.
+// only the personal Codex executable used by the second pass, reporting the
+// verified tools and compatibility facts for that pass.
 func endpointSensitiveProbes() engineProbes {
 	return engineProbes{
 		Ollama: func(_ context.Context, request inventory.ProbeRequest) (inventory.ProbeResult, error) {
 			if request.Endpoint != "127.0.0.1:11434" {
 				return inventory.ProbeResult{}, errors.New("connection refused")
 			}
-			return inventory.ProbeResult{Found: true, Models: []string{"qwen3.5:4b"}}, nil
+			return inventory.ProbeResult{Found: true, Models: []string{"qwen3.5:4b"}, Tools: true}, nil
 		},
 		Codex: func(_ context.Context, request inventory.ProbeRequest) (inventory.ProbeResult, error) {
 			if request.Path != "/home/alice/.local/bin/codex" {
 				return inventory.ProbeResult{}, nil
 			}
-			return inventory.ProbeResult{Found: true, Identity: request.Path}, nil
+			return inventory.ProbeResult{Found: true, Identity: request.Path, Compatible: true}, nil
 		},
 	}
 }

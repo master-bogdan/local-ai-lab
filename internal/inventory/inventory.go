@@ -54,11 +54,14 @@ type ProbeResult struct {
 	Models        []string
 }
 
-// ProbeRequest identifies the candidate supplied to a probe.
+// ProbeRequest identifies the candidate supplied to a probe. Model names the
+// selected installed model a probe should verify; it is empty when no specific
+// model was selected.
 type ProbeRequest struct {
 	Component Component
 	Path      string
 	Endpoint  string
+	Model     string
 }
 
 // Probe observes one candidate without changing the host.
@@ -73,6 +76,7 @@ type Candidate struct {
 // DiscoveryInput carries trusted ownership facts and injected probes.
 type DiscoveryInput struct {
 	Endpoint     string
+	Model        string
 	Candidates   []Candidate
 	ManagedRoots []string
 	Managed      map[Component]string
@@ -87,6 +91,11 @@ type Copy struct {
 	Path      string
 	Version   string
 	Models    []string
+	// Compatible and Tools carry verified facts reported by the discovery
+	// probe. They are never inferred from the candidate path, the catalog or
+	// an executable's execute bit alone.
+	Compatible bool
+	Tools      bool
 }
 
 // Inventory is the read-only result of discovery.
@@ -165,6 +174,7 @@ func Discover(ctx context.Context, in DiscoveryInput) (Inventory, error) {
 			Component: candidate.Component,
 			Path:      candidate.Path,
 			Endpoint:  in.Endpoint,
+			Model:     in.Model,
 		})
 		if err != nil {
 			return Inventory{}, err
@@ -177,12 +187,14 @@ func Discover(ctx context.Context, in DiscoveryInput) (Inventory, error) {
 			entry = CatalogEntry{ID: string(candidate.Component), Component: candidate.Component}
 		}
 		inventory.Copies = append(inventory.Copies, Copy{
-			Entry:     entry,
-			Ownership: classifyOwnership(result, candidate.Path, in.Managed[candidate.Component], in.ManagedRoots),
-			Identity:  result.Identity,
-			Path:      candidate.Path,
-			Version:   result.Version,
-			Models:    append([]string(nil), result.Models...),
+			Entry:      entry,
+			Ownership:  classifyOwnership(result, candidate.Path, in.Managed[candidate.Component], in.ManagedRoots),
+			Identity:   result.Identity,
+			Path:       candidate.Path,
+			Version:    result.Version,
+			Models:     append([]string(nil), result.Models...),
+			Compatible: result.Compatible,
+			Tools:      result.Tools,
 		})
 	}
 	return inventory, nil

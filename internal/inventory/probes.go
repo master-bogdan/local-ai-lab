@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,20 +18,21 @@ import (
 var ErrLoopbackOnly = errors.New("endpoint must be a numeric loopback address")
 
 // NewOllamaProbe returns a read-only probe that verifies a loopback Ollama
-// server and lists its local models. It never dials a non-loopback endpoint
-// and never follows redirects. A nil client selects a timeout-bound client
-// that rejects redirect responses; an injected client keeps its own transport,
-// and a missing redirect policy is tightened to reject redirects.
+// server, lists its local models and verifies the selected model's tool
+// capabilities through /api/show. It never dials a non-loopback endpoint and
+// never follows redirects: redirect responses are always rejected, even when
+// an injected client would follow them. Models whose tags or show facts carry
+// remote_host or remote_model are rejected as non-local.
 func NewOllamaProbe(client *http.Client) Probe {
 	secure := client
 	if secure == nil {
 		secure = &http.Client{}
 	}
 	guarded := *secure
-	if guarded.CheckRedirect == nil {
-		guarded.CheckRedirect = func(*http.Request, []*http.Request) error {
-			return errors.New("redirect responses are not followed")
-		}
+	// Redirects are always rejected: a permissive injected redirect policy
+	// cannot loosen the loopback-only guarantee.
+	guarded.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("redirect responses are not followed")
 	}
 	if guarded.Timeout == 0 {
 		guarded.Timeout = 5 * time.Second
@@ -43,30 +45,86 @@ func NewOllamaProbe(client *http.Client) Probe {
 		var versionBody struct {
 			Version string `json:"version"`
 		}
-		if err := probeOllamaJSON(ctx, &guarded, base+"/api/version", &versionBody); err != nil {
+		if err := probeOllamaJSON(ctx, &guarded, http.MethodGet, base+"/api/version", nil, &versionBody); err != nil {
 			return ProbeResult{}, fmt.Errorf("verify Ollama version: %w", err)
 		}
 		var tagsBody struct {
 			Models []struct {
-				Name string `json:"name"`
+				Name        string `json:"name"`
+				RemoteHost  string `json:"remote_host"`
+				RemoteModel string `json:"remote_model"`
 			} `json:"models"`
 		}
-		if err := probeOllamaJSON(ctx, &guarded, base+"/api/tags", &tagsBody); err != nil {
+		if err := probeOllamaJSON(ctx, &guarded, http.MethodGet, base+"/api/tags", nil, &tagsBody); err != nil {
 			return ProbeResult{}, fmt.Errorf("verify Ollama model list: %w", err)
 		}
 		models := make([]string, 0, len(tagsBody.Models))
 		for _, model := range tagsBody.Models {
-			if model.Name != "" {
+			// Remote models are not local and are rejected from the listing.
+			if model.Name != "" && model.RemoteHost == "" && model.RemoteModel == "" {
 				models = append(models, model.Name)
 			}
 		}
-		return ProbeResult{
+		result := ProbeResult{
 			Found:    true,
 			Identity: "ollama@" + request.Endpoint,
 			Version:  versionBody.Version,
 			Models:   models,
-		}, nil
+		}
+		if request.Model != "" {
+			installed, tools, err := verifyModelCapabilities(ctx, &guarded, base, request.Model)
+			if err != nil {
+				return ProbeResult{}, err
+			}
+			result.Tools = tools
+			if !installed {
+				// The selected model failed show verification (missing or
+				// remote), so it must never count as a local model.
+				result.Models = withoutModel(result.Models, request.Model)
+			}
+		}
+		return result, nil
 	}
+}
+
+// verifyModelCapabilities verifies the selected installed model through the
+// read-only /api/show endpoint. It reports whether the model is installed as a
+// non-remote model and whether its capabilities include tools. A 404 means the
+// model is not installed, which fails closed without failing discovery; any
+// other transport or status failure is returned so the caller can fail closed.
+func verifyModelCapabilities(ctx context.Context, client *http.Client, base, model string) (installed, tools bool, err error) {
+	var body struct {
+		Capabilities []string `json:"capabilities"`
+		RemoteHost   string   `json:"remote_host"`
+		RemoteModel  string   `json:"remote_model"`
+	}
+	err = probeOllamaJSON(ctx, client, http.MethodPost, base+"/api/show", map[string]string{"name": model}, &body)
+	if err != nil {
+		var status *statusError
+		if errors.As(err, &status) && status.status == http.StatusNotFound {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	if body.RemoteHost != "" || body.RemoteModel != "" {
+		return false, false, nil
+	}
+	for _, capability := range body.Capabilities {
+		if capability == "tools" {
+			return true, true, nil
+		}
+	}
+	return true, false, nil
+}
+
+func withoutModel(models []string, model string) []string {
+	filtered := make([]string, 0, len(models))
+	for _, name := range models {
+		if name != model {
+			filtered = append(filtered, name)
+		}
+	}
+	return filtered
 }
 
 // NewExecutableProbe returns a read-only probe that verifies a personal
@@ -90,10 +148,21 @@ func NewExecutableProbe() Probe {
 	}
 }
 
-func probeOllamaJSON(ctx context.Context, client *http.Client, url string, target any) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func probeOllamaJSON(ctx context.Context, client *http.Client, method, url string, body any, target any) error {
+	var reader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = strings.NewReader(string(payload))
+	}
+	request, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -101,13 +170,19 @@ func probeOllamaJSON(ctx context.Context, client *http.Client, url string, targe
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d", response.StatusCode)
+		return &statusError{status: response.StatusCode}
 	}
 	if target == nil {
 		return nil
 	}
 	return json.NewDecoder(response.Body).Decode(target)
 }
+
+// statusError reports a non-200 response status so callers can distinguish
+// expected missing models (404) from unexpected failures.
+type statusError struct{ status int }
+
+func (e *statusError) Error() string { return fmt.Sprintf("unexpected status %d", e.status) }
 
 // loopbackBaseURL converts an explicit host:port endpoint into a base URL only
 // when the host is a numeric loopback address. Names, zones, IPv4-mapped IPv6,
