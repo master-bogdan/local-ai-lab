@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/master-bogdan/local-ai-lab/internal/distribution"
@@ -67,4 +68,34 @@ func TestEngineDiscover_Regression(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
+}
+
+func TestDiscoverArgumentValidation(t *testing.T) {
+	runner := newEngineRunner(t, nil)
+	for _, args := range [][]string{{"discover", ""}, {"discover", "127.0.0.1:11434", "extra"}, {"discover", "192.0.2.1:11434"}} {
+		if err := runner.engine(t.Context(), args); err == nil {
+			t.Fatalf("accepted %q", args)
+		}
+	}
+}
+
+func TestDiscoverDefaultRefusal(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var output bytes.Buffer
+	runner := newEngineRunner(t, nil)
+	runner.terminal = ui.NewTerminal(bytes.NewBuffer(nil), &output)
+	client := &http.Client{Transport: &recordingTransport{responder: func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "127.0.0.1:11434" || req.URL.Path != "/api/version" {
+			t.Fatalf("unexpected request %v", req.URL)
+		}
+		return nil, syscall.ECONNREFUSED
+	}}}
+	if err := runner.engineDiscover(t.Context(), "", client); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"missing", "install", "127.0.0.1:11434"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("expected %q in %q", want, output.String())
+		}
+	}
 }

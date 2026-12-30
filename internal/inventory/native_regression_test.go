@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -23,7 +24,10 @@ func (m *mockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestDiscoverNative_Regression(t *testing.T) {
 	ctx := context.Background()
-	tmpDir := t.TempDir()
+	tmpDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 1. Setup a mock client
 	responder := func(req *http.Request) (*http.Response, error) {
@@ -56,10 +60,15 @@ func TestDiscoverNative_Regression(t *testing.T) {
 
 	// Helper to compute SHA256
 	getHash := func(path string) string {
-		f, _ := os.Open(path)
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer f.Close()
 		h := sha256.New()
-		_, _ = io.Copy(h, f)
+		if _, err := io.Copy(h, f); err != nil {
+			t.Fatal(err)
+		}
 		return hex.EncodeToString(h.Sum(nil))
 	}
 
@@ -192,4 +201,42 @@ func TestDiscoverNative_Regression(t *testing.T) {
 			t.Errorf("expected zero ownership for relative path, got %q", report.Ownership)
 		}
 	})
+}
+
+func TestNativeDiscoveryFailureBoundary(t *testing.T) {
+	cli := filepath.Join(t.TempDir(), "ollama")
+	if err := os.WriteFile(cli, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, cliPath, expected, action string
+		calls                           int
+	}{
+		{"missing", "", "missing", "install", 1},
+		{"stopped", cli, "stopped", "start", 1},
+		{"tags refused", cli, "", "", 2},
+		{"redirect", "", "", "", 1},
+		{"unavailable", "", "", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &recordingTransport{responder: func(req *http.Request) (*http.Response, error) {
+				switch tc.name {
+				case "redirect":
+					return staticResponse(302, "", http.Header{"Location": {"http://192.0.2.1/"}})(req)
+				case "unavailable":
+					return staticResponse(503, "", nil)(req)
+				case "tags refused":
+					if req.URL.Path == "/api/version" {
+						return staticResponse(200, `{"version":"0.40.25"}`, nil)(req)
+					}
+				}
+				return nil, syscall.ECONNREFUSED
+			}}
+			client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
+			r, err := DiscoverNative(t.Context(), NativeInput{Client: client, CLIPath: tc.cliPath})
+			if (err != nil) != (tc.expected == "") || r.Status != tc.expected || r.Recommendation != tc.action || len(tr.recorded()) != tc.calls {
+				t.Fatalf("result=%+v error=%v requests=%v", r, err, tr.recorded())
+			}
+		})
+	}
 }
