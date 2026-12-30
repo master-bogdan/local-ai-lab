@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -129,6 +132,14 @@ func withoutModel(models []string, model string) []string {
 
 // NewExecutableProbe returns a read-only probe that verifies a personal
 // executable exists as a regular file with an execute permission bit.
+// NewExecutableProbe returns a read-only probe that verifies a regular
+// executable file. For the Codex component it additionally verifies a
+// supported official @openai/codex npm installation without executing
+// anything: the resolved launcher must be the package's declared bin entry
+// <root>/@openai/codex/bin/codex.js, the platform package must match the
+// current OS and architecture with its versioned release, and the native
+// executable for the current Rust target triple must exist. Any other
+// executable stays found but not compatible, so reuse fails closed.
 func NewExecutableProbe() Probe {
 	return func(_ context.Context, request ProbeRequest) (ProbeResult, error) {
 		if request.Path == "" {
@@ -144,8 +155,142 @@ func NewExecutableProbe() Probe {
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 			return ProbeResult{}, nil
 		}
+		if request.Component == ComponentCodex {
+			if version, compatible := verifyCodexInstall(request.Path); compatible {
+				return ProbeResult{Found: true, Identity: request.Path, Version: version, Compatible: true}, nil
+			}
+			return ProbeResult{Found: true, Identity: request.Path}, nil
+		}
 		return ProbeResult{Found: true, Identity: request.Path}, nil
 	}
+}
+
+// codexPackageJSON is the subset of an npm package manifest that the Codex
+// compatibility check relies on.
+type codexPackageJSON struct {
+	Name    string            `json:"name"`
+	Version string            `json:"version"`
+	Bin     map[string]string `json:"bin"`
+	OS      []string          `json:"os"`
+	CPU     []string          `json:"cpu"`
+}
+
+// codexNpmPlatform maps the current platform onto the npm distribution
+// platform suffix and the native Rust target triple used by the official
+// @openai/codex package. Platforms outside this map are unsupported and the
+// probe fails closed.
+func codexNpmPlatform() (string, string, bool) {
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "linux/amd64":
+		return "linux-x64", "x86_64-unknown-linux-musl", true
+	case "linux/arm64":
+		return "linux-arm64", "aarch64-unknown-linux-musl", true
+	case "darwin/amd64":
+		return "darwin-x64", "x86_64-apple-darwin", true
+	case "darwin/arm64":
+		return "darwin-arm64", "aarch64-apple-darwin", true
+	}
+	return "", "", false
+}
+
+func readCodexPackageJSON(path string) (codexPackageJSON, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return codexPackageJSON{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return codexPackageJSON{}, errors.New("package manifest is not a regular file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return codexPackageJSON{}, err
+	}
+	var pkg codexPackageJSON
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return codexPackageJSON{}, err
+	}
+	return pkg, nil
+}
+
+// validNumericSemver reports whether value is a well-formed numeric
+// major.minor.patch release triple. Version strings with a leading "v" or
+// fewer than three numeric components are rejected so the probe fails closed.
+func validNumericSemver(value string) bool {
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for _, character := range part {
+			if character < '0' || character > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// verifyCodexInstall checks read-only that path resolves to a supported
+// official @openai/codex npm installation. It never executes user-supplied
+// programs; every metadata mismatch, missing file or unsupported platform
+// fails closed.
+func verifyCodexInstall(path string) (string, bool) {
+	platform, triple, ok := codexNpmPlatform()
+	if !ok {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false
+	}
+	resolvedInfo, err := os.Stat(resolved)
+	if err != nil || !resolvedInfo.Mode().IsRegular() {
+		return "", false
+	}
+	if filepath.Base(resolved) != "codex.js" || filepath.Base(filepath.Dir(resolved)) != "bin" {
+		return "", false
+	}
+	pkgDir := filepath.Dir(filepath.Dir(resolved))
+	if filepath.Base(pkgDir) != "codex" || filepath.Base(filepath.Dir(pkgDir)) != "@openai" {
+		return "", false
+	}
+	root, err := readCodexPackageJSON(filepath.Join(pkgDir, "package.json"))
+	if err != nil || root.Name != "@openai/codex" || !validNumericSemver(root.Version) {
+		return "", false
+	}
+	launcher, declared := root.Bin["codex"]
+	if !declared || launcher == "" {
+		return "", false
+	}
+	if filepath.Clean(filepath.Join(pkgDir, launcher)) != filepath.Clean(resolved) {
+		return "", false
+	}
+	platformPkgDir := filepath.Join(pkgDir, "node_modules", "@openai", "codex-"+platform)
+	platformPkg, err := readCodexPackageJSON(filepath.Join(platformPkgDir, "package.json"))
+	if err != nil {
+		return "", false
+	}
+	if platformPkg.Name != "@openai/codex" {
+		return "", false
+	}
+	if platformPkg.Version != root.Version+"-"+platform ||
+		!validNumericSemver(strings.TrimSuffix(platformPkg.Version, "-"+platform)) {
+		return "", false
+	}
+	if !slices.Contains(platformPkg.OS, runtime.GOOS) {
+		return "", false
+	}
+	if !slices.Contains(platformPkg.CPU, strings.TrimPrefix(platform, runtime.GOOS+"-")) {
+		return "", false
+	}
+	nativeInfo, err := os.Stat(filepath.Join(platformPkgDir, "vendor", triple, "bin", "codex"))
+	if err != nil || !nativeInfo.Mode().IsRegular() || nativeInfo.Mode().Perm()&0o111 == 0 {
+		return "", false
+	}
+	return root.Version, true
 }
 
 func probeOllamaJSON(ctx context.Context, client *http.Client, method, url string, body any, target any) error {

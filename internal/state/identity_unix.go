@@ -19,7 +19,14 @@ func fileIdentity(path string) string {
 	if err != nil {
 		return ""
 	}
-	if !info.Mode().IsRegular() {
+	return fileIdentityFromInfo(info)
+}
+
+// fileIdentityFromInfo returns the platform file identity ("device:inode") of
+// a regular file's stat info, or "" when the info does not describe a regular
+// file. Cleanup and journal reconciliation fail closed on an empty identity.
+func fileIdentityFromInfo(info os.FileInfo) string {
+	if info == nil || !info.Mode().IsRegular() {
 		return ""
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)

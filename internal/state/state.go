@@ -27,6 +27,7 @@ var (
 	ErrJournalNotFound   = errors.New("operation journal was not found")
 	ErrCleanupNotAllowed = errors.New("cleanup is not allowed for this operation")
 	ErrBusy              = errors.New("operation is already running")
+	ErrArtifactMissing   = errors.New("managed artifact is missing after its action succeeded")
 )
 
 type StepStatus string
@@ -80,6 +81,11 @@ type Step struct {
 	// operation verified it created. Cleanup removes only artifacts whose
 	// recorded identity still matches the file on disk.
 	CreatedArtifact string `json:"createdArtifact,omitempty"`
+	// ArtifactRequired records that a completed step's managed artifact was
+	// found missing and the step was reset to pending, so the retry must
+	// recreate the artifact as a regular file before the operation can
+	// commit, even if the action callback returns nil.
+	ArtifactRequired bool `json:"artifactRequired,omitempty"`
 }
 
 type Journal struct {
@@ -210,6 +216,14 @@ func (s *Store) runLocked(ctx context.Context, approval Approval, specs []StepSp
 			if err := validateJournalSpecs(journal.Steps, specs); err != nil {
 				return Journal{}, err
 			}
+			// A crash between a cleanup unlink and the journal save can
+			// leave a completed step whose recorded artifact is missing or
+			// replaced. Reconcile recorded artifacts before any action runs:
+			// missing artifacts reset to pending so the retry recreates
+			// them, replaced artifacts fail closed.
+			if _, err := reconcileCompletedArtifacts(journal.Steps); err != nil {
+				return Journal{}, err
+			}
 			if journal.Completed {
 				return journal, nil
 			}
@@ -243,6 +257,13 @@ func (s *Store) runLocked(ctx context.Context, approval Approval, specs []StepSp
 		// including user files created after a failed attempt, are never
 		// recorded as artifacts created by this operation.
 		step.PreExisted = pathPreExisted(step.Path)
+		if step.ArtifactRequired && step.PreExisted {
+			// A file already occupies the path that must hold the recreated
+			// artifact (for example a user file created after cleanup
+			// removed it). Fail closed before any action runs, so the user
+			// file is preserved and the operation never commits over it.
+			return journal, ErrJournalMismatch
+		}
 		step.Status = StepRunning
 		step.Attempt++
 		journal.Steps[index] = step
@@ -262,6 +283,15 @@ func (s *Store) runLocked(ctx context.Context, approval Approval, specs []StepSp
 		step.Status = StepCompleted
 		if !step.PreExisted {
 			step.CreatedArtifact = fileIdentity(step.Path)
+		}
+		if step.ArtifactRequired && step.CreatedArtifact == "" {
+			step.Status = StepFailed
+			journal.Steps[index] = step
+			journal.UpdatedAt = s.now()
+			if writeErr := s.writeJournal(journal); writeErr != nil {
+				return journal, writeErr
+			}
+			return journal, ErrArtifactMissing
 		}
 		journal.Steps[index] = step
 		journal.UpdatedAt = s.now()
@@ -332,7 +362,11 @@ func (s *Store) CleanupManaged(operationID string) ([]string, error) {
 		}
 	}
 
-	removed := make([]string, 0)
+	type cleanupCandidate struct {
+		path     string
+		identity string
+	}
+	candidates := make([]cleanupCandidate, 0)
 	for index, step := range journal.Steps {
 		if step.Ownership != inventory.OwnershipManaged || step.Path == "" {
 			continue
@@ -356,22 +390,42 @@ func (s *Store) CleanupManaged(operationID string) ([]string, error) {
 		if fileIdentity(path) != step.CreatedArtifact {
 			continue
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return removed, err
-		}
-		// Un-record the removed artifact: the step returns to pending so a
-		// same-approval retry must run its action again and recreate the
-		// artifact before the operation can commit. User files that were
-		// never recorded as created artifacts are never touched.
+		recorded := step.CreatedArtifact
+		// Un-record the artifact before unlinking: the step returns to
+		// pending so a same-approval retry must run its action again and
+		// recreate the artifact before the operation can commit. User
+		// files that were never recorded as created artifacts are never
+		// touched.
 		step.Status = StepPending
 		step.CreatedArtifact = ""
+		step.ArtifactRequired = true
 		journal.Steps[index] = step
-		removed = append(removed, path)
+		candidates = append(candidates, cleanupCandidate{path: path, identity: recorded})
 	}
-	if len(removed) > 0 {
+	removed := make([]string, 0)
+	if len(candidates) > 0 {
 		journal.UpdatedAt = s.now()
 		if err := s.writeJournal(journal); err != nil {
-			return removed, err
+			return nil, err
+		}
+		// The cleanup intent is persisted before any unlink, so a crash
+		// between unlink and journal save leaves a journal that never
+		// claims a completed step with a missing artifact: the retry
+		// recreates it instead of committing without it.
+		for _, candidate := range candidates {
+			// Recheck the recorded identity after the journal write: a file
+			// replaced or swapped after the intent was persisted is skipped,
+			// and only actual removals are reported.
+			if fileIdentity(candidate.path) != candidate.identity {
+				continue
+			}
+			if err := os.Remove(candidate.path); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return removed, err
+			}
+			removed = append(removed, candidate.path)
 		}
 	}
 	sort.Strings(removed)
@@ -408,6 +462,41 @@ func validateJournalSpecs(steps []Step, specs []StepSpec) error {
 		}
 	}
 	return nil
+}
+
+// reconcileCompletedArtifacts revalidates the artifacts recorded by
+// completed steps before any action runs. A missing artifact resets the
+// step to pending so a same-approval retry runs its action again and
+// recreates the artifact before the operation can commit. A replaced
+// artifact (different platform identity) fails closed with
+// ErrJournalMismatch, so a completed operation is never committed over a
+// file this operation did not create. Steps without a recorded artifact
+// are untouched. It reports whether any step was reset to pending.
+func reconcileCompletedArtifacts(steps []Step) (bool, error) {
+	changed := false
+	for index, step := range steps {
+		if step.Status != StepCompleted || step.CreatedArtifact == "" || step.Path == "" {
+			continue
+		}
+		info, err := os.Lstat(step.Path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			// The recorded artifact is missing: reset the step so the retry
+			// must recreate it as a regular file before committing.
+			step.Status = StepPending
+			step.CreatedArtifact = ""
+			step.ArtifactRequired = true
+			steps[index] = step
+			changed = true
+		case err != nil || !info.Mode().IsRegular():
+			// Symlinks, devices and other uncertain identities fail closed
+			// before any action runs.
+			return changed, ErrJournalMismatch
+		case fileIdentityFromInfo(info) != step.CreatedArtifact:
+			return changed, ErrJournalMismatch
+		}
+	}
+	return changed, nil
 }
 
 func containsCommittedOperation(operations []string, operationID string) bool {
