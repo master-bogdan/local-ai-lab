@@ -12,7 +12,7 @@ import (
 	"github.com/master-bogdan/local-ai-lab/internal/state"
 )
 
-var crashStop = errors.New("injected interruption")
+var errCrashStop = errors.New("injected interruption")
 
 func crashRecoveryStore(t *testing.T) (*state.Store, string) {
 	t.Helper()
@@ -40,9 +40,9 @@ func interruptCrashRun(t *testing.T, store *state.Store, approval state.Approval
 		if step.ID == "copy" {
 			return os.WriteFile(artifact, []byte("lab"), 0o600)
 		}
-		return crashStop
+		return errCrashStop
 	})
-	if !errors.Is(err, crashStop) {
+	if !errors.Is(err, errCrashStop) {
 		t.Fatalf("interrupted run error = %v", err)
 	}
 }
