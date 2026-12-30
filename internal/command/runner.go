@@ -12,6 +12,7 @@ import (
 	"github.com/master-bogdan/local-ai-lab/internal/config"
 	"github.com/master-bogdan/local-ai-lab/internal/distribution"
 	"github.com/master-bogdan/local-ai-lab/internal/hardware"
+	"github.com/master-bogdan/local-ai-lab/internal/inventory"
 	"github.com/master-bogdan/local-ai-lab/internal/models"
 	"github.com/master-bogdan/local-ai-lab/internal/opencode"
 	labruntime "github.com/master-bogdan/local-ai-lab/internal/runtime"
@@ -36,7 +37,13 @@ type Runner struct {
 	store      config.Store
 	terminal   *ui.Terminal
 	executor   planExecutor
+	prompt     enginePrompt
+	probes     engineProbes
+	resources  engineResourcesFunc
 }
+
+// engineResourcesFunc measures memory and free disk for a chosen destination.
+type engineResourcesFunc func(ctx context.Context, path string) (uint64, uint64, error)
 
 type windowsUnsupportedError struct{}
 
@@ -50,12 +57,19 @@ func NewRunner(
 	commit string,
 	terminal *ui.Terminal,
 ) Runner {
-	return Runner{
+	runner := Runner{
 		appRoot: appRoot, binaryPath: binaryPath, layout: layout,
 		version: version, commit: commit,
 		store: config.NewStore(layout.Root), terminal: terminal,
 		executor: interactivePlanExecutor{appRoot: appRoot, terminal: terminal},
+		prompt:   terminal,
+		probes: engineProbes{
+			Ollama: inventory.NewOllamaProbe(nil),
+			Codex:  inventory.NewExecutableProbe(),
+		},
 	}
+	runner.resources = runner.engineResources
+	return runner
 }
 
 func (r Runner) Run(ctx context.Context, args []string) error {
@@ -65,6 +79,8 @@ func (r Runner) Run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "start":
 		return r.start(ctx)
+	case "engine":
+		return r.engine(ctx, args[1:])
 	case "mcp":
 		return r.runMCP(ctx)
 	case "help", "--help", "-h":
@@ -369,6 +385,8 @@ func contains(values []string, wanted string) bool {
 func (r Runner) help() {
 	r.terminal.Welcome()
 	r.terminal.Info("Run local-ai-lab to open the interactive control center.")
+	r.terminal.Info("Run local-ai-lab engine for the v0.4.0 planner previews.")
+	r.terminal.Info("Run local-ai-lab engine offline existing|clean for reproducible offline examples.")
 	r.terminal.Info("Version %s (%s)", r.version, r.commit)
 }
 
