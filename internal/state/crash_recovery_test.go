@@ -325,3 +325,26 @@ func TestCrashRecoveryCleanupKeepsArtifactRequirement(t *testing.T) {
 		t.Fatalf("copy step lost its artifact requirement: %#v", journal.Steps)
 	}
 }
+
+func TestCleanupRetryProtectsNewOccupant(t *testing.T) {
+	store, artifact := crashRecoveryStore(t)
+	approval, err := store.Approve(0, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := crashRecoverySpecs(artifact)
+	interruptCrashRun(t, store, approval, specs, artifact)
+	if _, err := store.CleanupManaged(approval.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifact, []byte("user"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Run(t.Context(), approval, specs, func(context.Context, state.Step) error {
+		t.Fatal("retry invoked an action with an occupied artifact path")
+		return nil
+	})
+	if !errors.Is(err, state.ErrJournalMismatch) {
+		t.Fatalf("retry returned %v", err)
+	}
+}
