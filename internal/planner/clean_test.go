@@ -177,10 +177,10 @@ func TestPlanCleanDiskFitRankingAndOverflow(t *testing.T) {
 			name: "ranks feasible models by disk on download tie",
 			input: CleanInput{RAMBytes: 8 * gib, DiskFreeBytes: 10 * gib, Catalog: []inventory.CatalogEntry{
 				cleanRuntimeEntry(gib, gib),
-				cleanChatModel("zeta", 2*gib, 3*gib, 0),
-				cleanChatModel("alpha", 2*gib, 2*gib, 0),
+				cleanChatModel("alpha", 2*gib, 3*gib, 0),
+				cleanChatModel("zeta", 2*gib, 2*gib, 0),
 			}},
-			wantModelID: "alpha", wantDownloadBytes: 3 * gib, wantRequiredDisk: 3 * gib,
+			wantModelID: "zeta", wantDownloadBytes: 3 * gib, wantRequiredDisk: 3 * gib,
 		},
 		{
 			name: "ranks feasible models by ID on download and disk tie",
