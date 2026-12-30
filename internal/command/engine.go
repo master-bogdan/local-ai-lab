@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,8 +40,23 @@ func (r Runner) engine(ctx context.Context, args []string) error {
 			return fmt.Errorf("unknown offline engine example %q", args[1])
 		}
 	}
+	if len(args) >= 1 && args[0] == "discover" {
+		endpoint := ""
+		switch len(args) {
+		case 1:
+			// valid, endpoint is ""
+		case 2:
+			if args[1] == "" {
+				return fmt.Errorf("discover requires a non-empty endpoint")
+			}
+			endpoint = args[1]
+		default:
+			return fmt.Errorf("unknown engine arguments; use local-ai-lab engine or local-ai-lab engine offline existing|clean|discover [host:port]")
+		}
+		return r.engineDiscover(ctx, endpoint, nil)
+	}
 	if len(args) != 0 {
-		return fmt.Errorf("unknown engine arguments; use local-ai-lab engine or local-ai-lab engine offline existing|clean")
+		return fmt.Errorf("unknown engine arguments; use local-ai-lab engine or local-ai-lab engine offline existing|clean|discover [host:port]")
 	}
 	return r.engineMenu(ctx, r.prompt)
 }
@@ -180,14 +197,6 @@ func (r Runner) engineCleanPreview(ctx context.Context, prompt enginePrompt, res
 	return nil
 }
 
-// engineDiscoverExisting verifies the reuse facts with read-only probes. Every
-// fact comes from a verified probe result: the model must appear in the
-// loopback model listing and its /api/show capabilities must include tools,
-// which also supports installed models outside the curated catalog. Codex
-// compatibility requires a verified compatibility fact because an executable's
-// execute bit alone cannot prove it. Missing or unverified facts stay false so
-// the planner blocks the preview. Ollama discovery is limited to numeric
-// loopback endpoints and never follows redirects.
 func (r Runner) engineDiscoverExisting(ctx context.Context, in *planner.Input) error {
 	probes := make(map[inventory.Component]inventory.Probe, 2)
 	if r.probes.Ollama != nil {
@@ -304,4 +313,33 @@ func engineFormatBytes(bytes uint64) string {
 		index++
 	}
 	return fmt.Sprintf("%.1f %s", value, units[index])
+}
+
+func (r Runner) engineDiscover(ctx context.Context, endpoint string, client *http.Client) error {
+	cliPath, _ := exec.LookPath("ollama")
+	in := inventory.NativeInput{
+		Endpoint: endpoint,
+		CLIPath:  cliPath,
+		Client:   client,
+	}
+
+	report, err := inventory.DiscoverNative(ctx, in)
+	if err != nil {
+		return err
+	}
+
+	r.terminal.Heading("Ollama discovery")
+	r.terminal.Info("Status:         %s", report.Status)
+	r.terminal.Info("Recommendation: %s", report.Recommendation)
+	r.terminal.Info("Endpoint:       %s", report.Endpoint)
+	r.terminal.Info("Version:        %s", report.Version)
+	r.terminal.Info("CLI Ownership:  %s", report.Ownership)
+	if report.CLIPath != "" {
+		r.terminal.Info("CLI Path:       %s", report.CLIPath)
+	}
+	if len(report.Models) > 0 {
+		r.terminal.Info("Models:         %s", strings.Join(report.Models, ", "))
+	}
+
+	return nil
 }
