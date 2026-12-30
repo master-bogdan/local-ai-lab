@@ -348,3 +348,39 @@ func TestCleanupRetryProtectsNewOccupant(t *testing.T) {
 		t.Fatalf("retry returned %v", err)
 	}
 }
+
+// Simulate a replacement that has the same device, inode, length and mtime.
+// Rewriting in place makes this deterministic even when unlink would free the inode.
+func TestCleanupAndRetryProtectChangedContents(t *testing.T) {
+	store, artifact := crashRecoveryStore(t)
+	approval, err := store.Approve(0, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := crashRecoverySpecs(artifact)
+	interruptCrashRun(t, store, approval, specs, artifact)
+	info, err := os.Stat(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifact, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(artifact, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := store.CleanupManaged(approval.OperationID)
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("cleanup removed %v, error %v", removed, err)
+	}
+	_, err = store.Run(t.Context(), approval, specs, func(context.Context, state.Step) error {
+		t.Fatal("retry ran an action despite changed contents")
+		return nil
+	})
+	if !errors.Is(err, state.ErrJournalMismatch) {
+		t.Fatalf("retry error = %v", err)
+	}
+	if data, err := os.ReadFile(artifact); err != nil || string(data) != "new" {
+		t.Fatalf("changed file was not preserved: %q, %v", data, err)
+	}
+}

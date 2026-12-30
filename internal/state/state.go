@@ -492,7 +492,7 @@ func reconcileCompletedArtifacts(steps []Step) (bool, error) {
 			// Symlinks, devices and other uncertain identities fail closed
 			// before any action runs.
 			return changed, ErrJournalMismatch
-		case fileIdentityFromInfo(info) != step.CreatedArtifact:
+		case fileIdentity(step.Path) != step.CreatedArtifact:
 			return changed, ErrJournalMismatch
 		}
 	}

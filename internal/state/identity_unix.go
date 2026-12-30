@@ -3,35 +3,43 @@
 package state
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"syscall"
 )
 
-// fileIdentity returns a platform file identity ("device:inode") for a regular
-// file, or "" when the path is missing, not a regular file, or cannot be
-// verified. Cleanup fails closed whenever the identity is uncertain.
+// An inode can be reused immediately after unlink. Include the file contents
+// and modification time so cleanup and retry also detect edits and replacements.
+// An empty identity never authorizes removal.
 func fileIdentity(path string) string {
-	if path == "" {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	info, err := os.Lstat(path)
+	// A concurrent replacement must not redirect this read or block on a FIFO.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return ""
 	}
-	return fileIdentityFromInfo(info)
-}
-
-// fileIdentityFromInfo returns the platform file identity ("device:inode") of
-// a regular file's stat info, or "" when the info does not describe a regular
-// file. Cleanup and journal reconciliation fail closed on an empty identity.
-func fileIdentityFromInfo(info os.FileInfo) string {
-	if info == nil || !info.Mode().IsRegular() {
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return ""
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
+	stat, ok := opened.Sys().(*syscall.Stat_t)
 	if !ok {
 		return ""
 	}
-	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
+	digest := sha256.New()
+	n, err := io.Copy(digest, file)
+	if err != nil || n != opened.Size() {
+		return ""
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(opened, current) || current.Size() != n || !current.ModTime().Equal(opened.ModTime()) {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d:%d:%x", stat.Dev, stat.Ino, opened.ModTime().UnixNano(), digest.Sum(nil))
 }
