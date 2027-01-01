@@ -3,6 +3,7 @@ package planner
 import (
 	"fmt"
 	"github.com/master-bogdan/local-ai-lab/internal/inventory"
+	"math"
 	"sort"
 )
 
@@ -32,21 +33,27 @@ func PlanClean(in CleanInput) CleanPlan {
 	}
 
 	plan := CleanPlan{AvailableBytes: in.DiskFreeBytes}
+	var downloadOverflow, diskOverflow bool
+	var runtimeDiskBytes uint64
 	runtime, haveRuntime := findComponent(catalog, inventory.ComponentOllama)
 	if haveRuntime {
 		plan.Runtime = runtime
-		plan.DownloadBytes += runtime.DownloadBytes
-		plan.RequiredDiskBytes += runtime.DiskBytes
+		plan.DownloadBytes, downloadOverflow = saturatingAdd(plan.DownloadBytes, runtime.DownloadBytes)
+		plan.RequiredDiskBytes, diskOverflow = saturatingAdd(plan.RequiredDiskBytes, runtime.DiskBytes)
+		runtimeDiskBytes = runtime.DiskBytes
 		plan.Dependencies = append(plan.Dependencies, runtime.Name+" native runtime")
 	} else {
 		plan.Blockers = append(plan.Blockers, "native Ollama runtime is unavailable in the catalog")
 	}
 
-	model, haveModel := smallestFittingChatModel(catalog, in.RAMBytes)
+	model, haveModel := selectChatModel(catalog, in.RAMBytes, runtimeDiskBytes, in.DiskFreeBytes)
 	if haveModel {
 		plan.Model = model
-		plan.DownloadBytes += model.DownloadBytes
-		plan.RequiredDiskBytes += model.DiskBytes
+		var overflow bool
+		plan.DownloadBytes, overflow = saturatingAdd(plan.DownloadBytes, model.DownloadBytes)
+		downloadOverflow = downloadOverflow || overflow
+		plan.RequiredDiskBytes, overflow = saturatingAdd(plan.RequiredDiskBytes, model.DiskBytes)
+		diskOverflow = diskOverflow || overflow
 		plan.Dependencies = append(plan.Dependencies, model.Name+" chat model")
 	} else {
 		plan.Blockers = append(plan.Blockers, fmt.Sprintf(
@@ -54,11 +61,14 @@ func PlanClean(in CleanInput) CleanPlan {
 		))
 	}
 
-	if plan.RequiredDiskBytes > plan.AvailableBytes {
+	if diskOverflow || plan.RequiredDiskBytes > plan.AvailableBytes {
 		plan.Blockers = append(plan.Blockers, fmt.Sprintf(
 			"insufficient disk: %s required, %s available",
 			formatBytes(plan.RequiredDiskBytes), formatBytes(plan.AvailableBytes),
 		))
+	}
+	if downloadOverflow {
+		plan.Blockers = append(plan.Blockers, "download size overflow: total download exceeds the uint64 range")
 	}
 	return plan
 }
@@ -72,7 +82,14 @@ func findComponent(catalog []inventory.CatalogEntry, component inventory.Compone
 	return inventory.CatalogEntry{}, false
 }
 
-func smallestFittingChatModel(catalog []inventory.CatalogEntry, ramBytes uint64) (inventory.CatalogEntry, bool) {
+func saturatingAdd(left, right uint64) (uint64, bool) {
+	if left > math.MaxUint64-right {
+		return math.MaxUint64, true
+	}
+	return left + right, false
+}
+
+func selectChatModel(catalog []inventory.CatalogEntry, ramBytes, runtimeDiskBytes, diskFreeBytes uint64) (inventory.CatalogEntry, bool) {
 	var candidates []inventory.CatalogEntry
 	for _, entry := range catalog {
 		if entry.Component == inventory.ComponentChatModel && entry.Chat && entry.MinRAMBytes <= ramBytes {
@@ -91,6 +108,12 @@ func smallestFittingChatModel(catalog []inventory.CatalogEntry, ramBytes uint64)
 		}
 		return candidates[left].ID < candidates[right].ID
 	})
+	for _, candidate := range candidates {
+		requiredDisk, overflow := saturatingAdd(runtimeDiskBytes, candidate.DiskBytes)
+		if !overflow && requiredDisk <= diskFreeBytes {
+			return candidate, true
+		}
+	}
 	return candidates[0], true
 }
 

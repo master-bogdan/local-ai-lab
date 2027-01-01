@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -233,6 +234,26 @@ func (candidate Candidate) componentCatalogID(result ProbeResult) string {
 		return result.Identity
 	}
 	return string(candidate.Component)
+}
+
+// NativeInput carries the inputs for read-only native discovery.
+type NativeInput struct {
+	Endpoint      string
+	CLIPath       string
+	ManagedPath   string
+	ManagedSHA256 string
+	Client        *http.Client
+}
+
+// NativeReport is the result of native discovery.
+type NativeReport struct {
+	Endpoint       string
+	CLIPath        string
+	Version        string
+	Status         string
+	Recommendation string
+	Ownership      Ownership
+	Models         []string
 }
 
 var ErrProbeUnavailable = errors.New("discovery probe is unavailable")

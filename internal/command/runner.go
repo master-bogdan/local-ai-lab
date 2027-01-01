@@ -387,6 +387,7 @@ func (r Runner) help() {
 	r.terminal.Info("Run local-ai-lab to open the interactive control center.")
 	r.terminal.Info("Run local-ai-lab engine for the v0.4.0 planner previews.")
 	r.terminal.Info("Run local-ai-lab engine offline existing|clean for reproducible offline examples.")
+	r.terminal.Info("Run local-ai-lab engine discover [host:port] for native Ollama discovery.")
 	r.terminal.Info("Version %s (%s)", r.version, r.commit)
 }
 
